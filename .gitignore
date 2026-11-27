@@ -18,6 +18,27 @@ Thumbs.db
 *.swo
 *~
 
+# Secret material (mirrors the frontend .gitignore hardening, commit 5b43e77).
+# The 2026-11-28 security audit proved env variants, signing/provisioning
+# material and cloud credential dumps were committable in this repo.
+.env
+.env.*
+# Track the template only, so collaborators know which vars to set.
+!.env.example
+
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision
+*.provisionprofile
+
+service-account*.json
+*credentials*.json
+
 
 
 
