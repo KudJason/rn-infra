@@ -14,7 +14,7 @@
 
 ## 已完成资源（当前状态）
 
-### GCP 栈：`infra/terraform/gcp-vm-hybrid`
+### GCP 栈（dev，在役 → `infra/terraform/gcp-vm-dev`；state 前缀仍是 `terraform/vm-hybrid`）
 - ✅ API 启用（compute, iam, logging, monitoring, storage, kms, secretmanager）
 - ✅ IAM：VM 专用 Service Account + 备份桶权限；可选 project 级 IAM（通过 `manage_project_iam` 控制）
 - ✅ 备份桶：`rn-backup-rural-neighbor-1`（版本化，30 天生命周期）
@@ -23,10 +23,13 @@
   - 核心 VM 80/443 仅开放给 Cloudflare IPv4 段
   - MIG 全拒入站流量
 - ✅ 数据盘：50GB pd-standard + 每日快照（保留 7 天）
-- ✅ 核心 VM：`rn-core-vm`（e2-medium，us-central1-a）
-  - 公网 IP: `34.48.255.154`
+- ✅ 核心 VM：`rn-core-vm`（e2-medium，us-central1-b，k3s server）
+  - 公网 IP: `34.10.229.130`（静态地址 `rn-core-ip`）
   - 启动脚本：安装 Docker/gcloud，挂载 /data，配置 nightly 备份脚本
-- ✅ Spot MIG：`rn-spot-mig`（目标 2 台 e2-medium）
+- ✅ Worker MIG：`rn-spot-mig`（zonal us-central1-b，target = 1，成员 `rn-spot-h9vz`）
+  - ⚠️ 名字里的 "spot" 是 2026-04 的遗留：模板实际是 `provisioning_model = STANDARD`（按 on-demand 计费），
+    因为 dev 的 PostGIS local-path PV 钉在这台 worker 上，抢占会直接删实例+磁盘=丢库。迁走有状态 Pod 之后再改 SPOT。
+  - ⚠️ MIG update policy 是 `OPPORTUNISTIC`/`SUBSTITUTE`：**改模板 = 替换实例 = 删 worker 磁盘**。
 - ✅ KMS：`rn-keyring/app-config`（30 天轮换，CMEK）
 - ✅ Secret Manager：
   - `db-password`（CMEK，VM SA 可读）
@@ -136,7 +139,7 @@ docker compose -f scripts/deployment/docker-compose.yaml -f docker-compose.overr
 ```
 
 ### 选项B：K8s 部署到 GKE Autopilot（若需要）
-- 需先应用 `infra/terraform/gcp-minimal-gke`（单独栈，会创建 GKE 集群）
+- ~~需先应用 `infra/terraform/gcp-minimal-gke`（单独栈，会创建 GKE 集群）~~ — 已弃用（GKE Autopilot 未采用，已由 k3s VM 方案替代）
 - 再用 `kubectl apply -k ms-backend/k8s/overlays/staging`
 
 ---
@@ -162,19 +165,9 @@ docker compose -f scripts/deployment/docker-compose.yaml -f docker-compose.overr
 ```
 infra/
 ├── terraform/
-│   ├── gcp-vm-hybrid/       # GCP 混合架构（按需+Spot+数据盘+KMS+Secrets）
-│   │   ├── providers.tf
-│   │   ├── variables.tf
-│   │   ├── services.tf
-│   │   ├── network.tf
-│   │   ├── iam.tf
-│   │   ├── kms.tf
-│   │   ├── secrets.tf
-│   │   ├── on_demand_vm.tf
-│   │   ├── mig.tf
-│   │   ├── backup_snapshot.tf
-│   │   ├── outputs.tf
-│   │   └── DEFINITIONS_AND_RISKS.md
+│   ├── gcp-vm-dev/          # Dev 集群（rn-core-vm + rn-spot-mig，当前使用）
+│   ├── gcp-vm-staging/      # Staging VM（k3s 单节点，当前使用）
+│   ├── gcp-vm-production/   # Production VM（k3s + 区域 worker MIG，当前使用）
 │   ├── cloudflare/          # Cloudflare DNS + 代理
 │   │   ├── providers.tf
 │   │   ├── variables.tf
@@ -182,7 +175,9 @@ infra/
 │   │   ├── outputs.tf
 │   │   ├── cloudflare.auto.tfvars  # zone_id/account_id（不含 token）
 │   │   └── README.md
-│   └── gcp-minimal-gke/     # （可选）GKE Autopilot 栈，当前未应用
+│   ├── _deprecated/         # 已弃用模块（勿用）
+│   │   └── gcp-minimal-gke/ # GKE Autopilot（未采用）
+│   └── README.md            # 模块说明
 └── ORCHESTRATION.md         # 本文档
 ```
 
@@ -193,7 +188,10 @@ infra/
 - **SSH 来源 IP**：核心 VM 的 SSH(22) 当前对全网开放（`0.0.0.0/0`），生产建议限制为办公出口 IP。
 - **Cloudflare Token**：不要提交进 git；使用环境变量或 Secret Manager。
 - **Secrets 初始化**：首次部署后必须手动向 Secret Manager 添加密钥值，否则应用启动会失败。
-- **MIG 自愈**：Spot 被回收后会自动补齐，但无健康检查；如需高级自愈可加 autohealer。
+- **MIG 自愈**：`rn-spot-mig` 没有 health check/autoscaler，成员被删后由 MIG 按 target=1 补齐；prod 的
+  `rn-prod-workers-igm-v6` 才有 autoscaler(1–3)+health check。
+- **改 worker 模板前先迁走有状态 Pod**：dev 的 PostGIS PV 是 `local-path` + nodeAffinity 钉在 worker 上，
+  模板一旦变更，MIG 的 `SUBSTITUTE` 会替换实例并删除其启动盘 → 数据一起没。
 - **备份验证**：定期测试从快照/GCS 恢复数据的流程。
 
 ---

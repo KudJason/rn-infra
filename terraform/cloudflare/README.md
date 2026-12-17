@@ -47,7 +47,7 @@ GCP VM (Nginx API Gateway)
 ## 前置条件
 
 ### 1. GCP VM 已部署
-确保 `gcp-vm-hybrid` Terraform 栈已部署，并且 VM 公网 IP 可用。
+确保 GCP VM 已部署，且 GCS 远程状态 `terraform/vm-hybrid`（源栈 `gcp-vm-dev/`，前缀为历史遗留名称）中存在 `core_vm_ip` 出参 —— cloudflare 通过 `data.terraform_remote_state.gcp_vm` 读取。
 
 ### 2. Cloudflare 账户信息
 - **Zone ID**: 你的域名 Zone ID
