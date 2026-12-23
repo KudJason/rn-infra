@@ -49,6 +49,24 @@ for f in county_geofences.json county_geofences_simplified.json urban_areas_50k_
 done
 command -v docker >/dev/null 2>&1 || die "docker is required (startup-script installs it)"
 
+# ELF/x86-64 checks must not depend on controller binaries: the
+# Jenkins controller image (trixie slim) ships neither `file` nor
+# `readelf` nor `python3` (verified live: `file: command not found`
+# killed builds #14/#15). The rust compiler image DOES ship readelf
+# and is already required for the build, so the assemble checks run
+# INSIDE that image via `docker run` with the target dir bind-mounted
+# read-only. Machine-line format is stable across binutils versions
+# ("Advanced Micro Devices X86-64").
+elf_check_container() { # $1=dir $2=basename $3=label -> dies unless x86-64 ELF
+  local dir="$1" base="$2" label="$3" out
+  out="$(docker run --rm -v "${dir}:/check:ro" "${RUST_IMAGE}" \
+    readelf -h "/check/${base}" 2>/dev/null)" \
+    || die "${label} is not a readable ELF (readelf failed): ${dir}/${base}"
+  printf '%s' "${out}" | grep -Eq 'Machine:.*Advanced Micro Devices X86-64' \
+    || die "${label} is not x86-64 ELF: ${dir}/${base}"
+  echo "[vm-build] ${label}: x86-64 ELF OK (${base})"
+}
+
 mkdir -p "${CARGO_HOME_DIR}" "${CARGO_TMP}" "${TARGET_DIR}" "${OUT_DIR}" "${ROOT}/.docker-context/geofences"
 
 # Claim-path parser (same logic as Jenkinsfile.build).
@@ -137,7 +155,7 @@ cp "${SRC}/Dockerfile" "${CTX}/Dockerfile"
 for bin in rn-requests rn-core rn-notify rn-payments rn-worker rn-gateway; do
   src_bin="${TARGET_DIR}/${TARGET_TRIPLE}/release/${bin}"
   [ -x "${src_bin}" ] || die "expected binary missing: ${src_bin}"
-  file "${src_bin}" | sed 's/^/[vm-build] /'
+  elf_check_container "${TARGET_DIR}/${TARGET_TRIPLE}/release" "${bin}" "${bin} (assemble)"
   cp "${src_bin}" "${CTX}/${bin}"
   chmod 0755 "${CTX}/${bin}"
 done
@@ -147,12 +165,7 @@ chmod 0755 "${CTX}/rn-jobs-claim-it"
 cp "${ROOT}/geofences/"* "${CTX}/geofences/"
 ls -lh "${CTX}" | sed 's/^/[vm-build] ctx: /'
 for bin in rn-requests rn-core rn-notify rn-payments rn-worker rn-gateway rn-jobs-claim-it; do
-  out="$(file -b "${CTX}/${bin}")"
-  echo "${bin}: ${out}"
-  case "${out}" in
-    *x86-64*) ;;
-    *) die "${bin} is not x86-64: ${out}" ;;
-  esac
+  elf_check_container "${CTX}" "${bin}" "${bin}"
 done
 
 step "build image ${IMAGE}:${TAG_SHORT}"
