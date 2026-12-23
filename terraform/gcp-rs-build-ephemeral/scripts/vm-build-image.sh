@@ -73,7 +73,10 @@ step "pull rust toolchain image ${RUST_IMAGE}"
 docker image inspect "${RUST_IMAGE}" >/dev/null 2>&1 || docker pull "${RUST_IMAGE}"
 
 step "compile + fmt/clippy/unit tests + release + claim test (tee compile.log)"
-docker run --rm \
+TEST_REDIS="rn-rs-build-test-redis-$$"
+trap 'docker rm -f "${TEST_REDIS}" >/dev/null 2>&1 || true' EXIT
+docker run -d --name "${TEST_REDIS}" redis:7-alpine --save '' --appendonly no >/dev/null
+docker run --rm --network "container:${TEST_REDIS}" \
   -v "${SRC}:/src:ro" \
   -v "${OUT_DIR}:/scratch" \
   -v "${CARGO_HOME_DIR}:/cargo-home" \
