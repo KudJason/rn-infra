@@ -16,21 +16,22 @@ apt-get install -y ca-certificates curl gnupg apt-transport-https software-prope
 # --- Persistent data disk: format only when it has no filesystem signature ---
 DATA_DEV="/dev/disk/by-id/${DATA_DISK_ID}"
 mkdir -p "${MOUNT_POINT}"
-if [ -b "${DATA_DEV}" ]; then
-  if ! blkid -p "${DATA_DEV}" >/dev/null 2>&1; then
-    echo "No filesystem found on ${DATA_DEV}; creating ext4."
-    mkfs.ext4 -F "${DATA_DEV}"
-  else
-    echo "Filesystem already present on ${DATA_DEV}; leaving it untouched."
-  fi
-  UUID="$(blkid -s UUID -o value "${DATA_DEV}")"
-  if ! grep -q "UUID=${UUID}" /etc/fstab; then
-    echo "UUID=${UUID} ${MOUNT_POINT} ext4 defaults,nofail 0 2" >> /etc/fstab
-  fi
-  mount -a
-else
-  echo "WARNING: data disk ${DATA_DEV} not found; continuing without /data mount."
+# Without the data disk the database would silently land on the boot disk: stop.
+[ -b "${DATA_DEV}" ] || { echo "ERROR: data disk ${DATA_DEV} not found"; exit 1; }
+probe=0
+blkid -p "${DATA_DEV}" >/dev/null 2>&1 || probe=$?
+# blkid exits 2 only when it finds no signature; any other error must not format.
+case "${probe}" in
+  0) echo "Filesystem already present on ${DATA_DEV}; leaving it untouched." ;;
+  2) echo "No filesystem found on ${DATA_DEV}; creating ext4."; mkfs.ext4 "${DATA_DEV}" ;;
+  *) echo "ERROR: cannot probe ${DATA_DEV} (blkid exit ${probe})"; exit 1 ;;
+esac
+UUID="$(blkid -s UUID -o value "${DATA_DEV}")"
+if ! grep -q "UUID=${UUID}" /etc/fstab; then
+  echo "UUID=${UUID} ${MOUNT_POINT} ext4 defaults,nofail 0 2" >> /etc/fstab
 fi
+mount -a
+mountpoint -q "${MOUNT_POINT}" || { echo "ERROR: ${MOUNT_POINT} is not mounted"; exit 1; }
 
 # --- k3s (pinned version, Traefik enabled by default) ---
 if [ ! -f /usr/local/bin/k3s ]; then

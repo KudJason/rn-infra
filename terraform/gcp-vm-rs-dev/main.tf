@@ -3,17 +3,8 @@ data "google_compute_image" "debian" {
   project = "debian-cloud"
 }
 
-resource "google_project_service" "enabled" {
-  for_each = toset([
-    "compute.googleapis.com",
-    "iam.googleapis.com",
-    "logging.googleapis.com",
-    "monitoring.googleapis.com",
-    "secretmanager.googleapis.com",
-  ])
-  project = var.project_id
-  service = each.value
-}
+# The project's APIs are already enabled and shared with staging and prod, so
+# this stack does not manage them: destroying it must never disable one.
 
 resource "google_compute_address" "rs_dev_ip" {
   name   = "rn-rs-dev-ip"
@@ -56,7 +47,8 @@ resource "google_compute_instance" "rs_dev" {
   }
 
   attached_disk {
-    source = google_compute_disk.data.id
+    source      = google_compute_disk.data.id
+    device_name = "rn-rs-dev-data" # startup-script.sh finds the disk by this name
   }
 
   network_interface {
@@ -92,10 +84,6 @@ resource "google_compute_instance" "rs_dev" {
   }
 
   tags = ["rn-rs-dev-web", "rn-rs-dev-iap-ssh", "rn-rs-dev-vm"]
-
-  depends_on = [
-    google_project_service.enabled,
-  ]
 }
 
 # --- Firewall ---------------------------------------------------------------
