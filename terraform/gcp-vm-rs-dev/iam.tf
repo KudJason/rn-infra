@@ -6,12 +6,14 @@ resource "google_service_account" "rs_dev_vm_sa" {
 
 # Log and metric writing only. No project-wide secret access.
 resource "google_project_iam_member" "rs_dev_vm_log_writer" {
+  count   = var.manage_project_iam ? 1 : 0
   project = var.project_id
   role    = "roles/logging.logWriter"
   member  = "serviceAccount:${google_service_account.rs_dev_vm_sa.email}"
 }
 
 resource "google_project_iam_member" "rs_dev_vm_metric_writer" {
+  count   = var.manage_project_iam ? 1 : 0
   project = var.project_id
   role    = "roles/monitoring.metricWriter"
   member  = "serviceAccount:${google_service_account.rs_dev_vm_sa.email}"

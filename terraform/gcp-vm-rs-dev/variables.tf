@@ -98,3 +98,9 @@ variable "api_token" {
   default     = null
   sensitive   = true
 }
+
+variable "manage_project_iam" {
+  description = "Grant the VM log and metric writing at project level. Needs project IAM admin rights, which the usual operator account does not have."
+  type        = bool
+  default     = false
+}
