@@ -122,7 +122,7 @@ echo "container exit status: ${docker_status}"
 [ "${docker_status}" = "0" ] || die "compile container failed status=${docker_status} (see ${LOG})"
 
 # Hollow-success guards: every shipped binary must exist and be non-trivial.
-for bin in rn-requests rn-core rn-notify rn-payments rn-worker; do
+for bin in rn-requests rn-core rn-notify rn-payments rn-worker rn-gateway; do
   b="${TARGET_DIR}/${TARGET_TRIPLE}/release/${bin}"
   [ -s "${b}" ] || die "hollow build: ${bin} missing/empty at ${b}"
   sz="$(stat -c%s "${b}")"
@@ -134,7 +134,7 @@ claim_sz="$(stat -c%s "${OUT_DIR}/out/rn-jobs-claim-it" 2>/dev/null || echo 0)"
 step "assemble runtime context"
 CTX="${ROOT}/.docker-context"
 cp "${SRC}/Dockerfile" "${CTX}/Dockerfile"
-for bin in rn-requests rn-core rn-notify rn-payments rn-worker; do
+for bin in rn-requests rn-core rn-notify rn-payments rn-worker rn-gateway; do
   src_bin="${TARGET_DIR}/${TARGET_TRIPLE}/release/${bin}"
   [ -x "${src_bin}" ] || die "expected binary missing: ${src_bin}"
   file "${src_bin}" | sed 's/^/[vm-build] /'
@@ -146,7 +146,7 @@ cp "${OUT_DIR}/out/rn-jobs-claim-it" "${CTX}/rn-jobs-claim-it"
 chmod 0755 "${CTX}/rn-jobs-claim-it"
 cp "${ROOT}/geofences/"* "${CTX}/geofences/"
 ls -lh "${CTX}" | sed 's/^/[vm-build] ctx: /'
-for bin in rn-requests rn-core rn-notify rn-payments rn-worker rn-jobs-claim-it; do
+for bin in rn-requests rn-core rn-notify rn-payments rn-worker rn-gateway rn-jobs-claim-it; do
   out="$(file -b "${CTX}/${bin}")"
   echo "${bin}: ${out}"
   case "${out}" in
