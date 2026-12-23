@@ -59,7 +59,10 @@ for line in sys.stdin:
         m = json.loads(line)
     except Exception:
         continue
-    if m.get("reason") == "compiler-artifact" and m.get("test") and m.get("executable"):
+    target = m.get("target", {})
+    if (m.get("reason") == "compiler-artifact" and target.get("name") == "claim_it"
+            and "test" in target.get("kind", []) and m.get("profile", {}).get("test")
+            and m.get("executable")):
         print(m["executable"])
 PYEOF
 
@@ -89,7 +92,7 @@ docker run --rm --network "container:${TEST_REDIS}" \
   -e RUSTFLAGS="" \
   --workdir /src \
   "${RUST_IMAGE}" bash -ec '
-    set -eu
+    set -euo pipefail
     rustc --version
     cargo --version
     rustup target add x86_64-unknown-linux-gnu 2>/dev/null || true
@@ -103,7 +106,7 @@ docker run --rm --network "container:${TEST_REDIS}" \
     # Pin the package + test target: rn-jobs (crates/platform/jobs/Cargo.toml)
     # and only the claim_it test binary from it. The parser prints one path
     # per matching artifact; require EXACTLY one (no hollow success).
-    cargo test -p rn-jobs --test claim_it --release --target x86_64-unknown-linux-gnu --no-run --message-format=json 2>/dev/null \
+    cargo test -p rn-jobs --test claim_it --release --target x86_64-unknown-linux-gnu --no-run --message-format=json \
       | python3 /tmp/parse.py > /scratch/out/claim-it-path.txt
     npaths="$(grep -c . /scratch/out/claim-it-path.txt || true)"
     test "${npaths}" = "1" || { echo "ERROR expected exactly 1 claim_it executable from rn-jobs, got ${npaths}"; cat /scratch/out/claim-it-path.txt; exit 1; }
