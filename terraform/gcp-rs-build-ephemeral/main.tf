@@ -8,7 +8,7 @@ data "google_compute_image" "debian" {
 #   crates.io / registries, and a stable SSH target. This VM has no proven
 #   NAT/SSH without it, and IAP is denied for the operator.
 # - Tagged firewall: priority-900 allow tcp/22 ONLY from var.operator_cidr
-#   (/32), then priority-65535 deny-all ingress for this VM's tag. Project
+#   (/32), then priority-950 deny-all ingress for this VM's tag. Project
 #   default rules may otherwise allow SSH broadly; the deny rule wins for
 #   this tag by priority, and Jenkins is never exposed (loopback bind).
 # - No service account is attached (default Compute Engine SA, no scopes
@@ -58,7 +58,7 @@ resource "google_compute_instance" "build" {
   }
 
   scheduling {
-    provisioning_model = var.spot ? "SPOT" : "STANDARD"
+    provisioning_model  = var.spot ? "SPOT" : "STANDARD"
     on_host_maintenance = var.spot ? "TERMINATE" : "MIGRATE"
     automatic_restart   = false
   }
@@ -69,7 +69,8 @@ resource "google_compute_instance" "build" {
     enable_integrity_monitoring = true
   }
 
-  tags = ["rn-rs-build-ephemeral"]
+  tags       = ["rn-rs-build-ephemeral"]
+  depends_on = [google_compute_firewall.deny_all_ingress, google_compute_firewall.allow_operator_ssh]
 }
 
 # --- Firewall (tagged to this VM only) --------------------------------------
@@ -90,14 +91,14 @@ resource "google_compute_firewall" "allow_operator_ssh" {
   target_tags   = ["rn-rs-build-ephemeral"]
 }
 
-# Deny ALL other ingress to this VM. Priority 65535 is the lowest
-# precedence (evaluated last); the SSH allow above (900) wins for :22
+# Deny all other ingress ahead of the broader default-network rules.
+# The SSH allow above (900) wins for :22
 # from the operator. Everything else — including any Jenkins port if it
 # were ever bound beyond loopback — is dropped.
 resource "google_compute_firewall" "deny_all_ingress" {
   name        = "rn-rs-build-deny-all"
   network     = "default"
-  priority    = 65535
+  priority    = 950
   description = "Ephemeral Rust build VM: deny all other ingress"
 
   deny {

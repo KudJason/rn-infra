@@ -52,11 +52,6 @@ if (job == null) {
 def shell = new Shell("bash " + root + "/scripts/vm-build-image.sh " + sha)
 job.buildersList.clear()
 job.buildersList.add(shell)
-// Record Jenkins' ACTUAL result back to the workspace so `status` over
-// SSH reports the controller's verdict, not just the script's mirror file.
-try {
-    def publisher = new hudson.tasks.Shell("echo \"jenkins-result=\${BUILD_RESULT}\" > " + root + "/jenkins-build-result.txt")
-} catch (Exception ignored) {}
 job.save()
 
 // Schedule exactly one parameterized-by-construction run (SHA is baked
