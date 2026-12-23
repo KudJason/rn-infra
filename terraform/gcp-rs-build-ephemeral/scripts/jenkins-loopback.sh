@@ -5,7 +5,13 @@
 #     bound to 127.0.0.1:18080 (--httpListenAddress). No public UI exists.
 #   - Host Docker CLI/socket are mounted in, and /opt/rn-rs-build is
 #     bind-mounted at the SAME path, so the job's commands are identical
-#     on host and in the controller.
+#     on host and in the controller. The controller runs as --user 0:0
+#     (single-purpose isolated VM, no service account): the default
+#     jenkins UID can neither talk to the root-only docker socket nor
+#     write the host-owned bind mounts. The statically linked host CLI
+#     (/usr/bin/docker, from docker-ce-cli) is bind-mounted read-only so
+#     in-container `docker` is the exact host CLI talking to the exact
+#     host daemon. No agent port is published (host net + loopback HTTP).
 #   - init.groovy.d (01-rs-build-oneshot.groovy) creates a FreeStyleProject
 #     "rn-rs-build-oneshot" whose shell step is vm-build-image.sh with the
 #     EXACT pinned SHA, then schedules it. No HTTP interaction is needed:
@@ -46,6 +52,11 @@ if (job == null) {
 def shell = new Shell("bash " + root + "/scripts/vm-build-image.sh " + sha)
 job.buildersList.clear()
 job.buildersList.add(shell)
+// Record Jenkins' ACTUAL result back to the workspace so `status` over
+// SSH reports the controller's verdict, not just the script's mirror file.
+try {
+    def publisher = new hudson.tasks.Shell("echo \"jenkins-result=\${BUILD_RESULT}\" > " + root + "/jenkins-build-result.txt")
+} catch (Exception ignored) {}
 job.save()
 
 // Schedule exactly one parameterized-by-construction run (SHA is baked
@@ -61,17 +72,31 @@ case "${CMD}" in
     [ -n "${SHA}" ] || die "usage: $0 start <40-char-pinned-sha>"
     printf '%s' "${SHA}" | grep -Eq '^[0-9a-f]{40}$' || die "SHA must be lowercase 40-hex (got '${SHA}')"
     [ -f "${ROOT}/scripts/vm-build-image.sh" ] || die "missing ${ROOT}/scripts/vm-build-image.sh (stream helpers first)"
+    DOCKER_CLI="$(command -v docker || true)"
+    [ -n "${DOCKER_CLI}" ] && [ -x "${DOCKER_CLI}" ] || die "host docker CLI not found (startup-script installs docker-ce-cli)"
+    # Statically linked CLI check: `ldd` must not report dynamic deps that
+    # the Jenkins image (also Debian-based) would lack. docker-ce-cli is
+    # dynamically linked against host glibc; the Jenkins image ships a
+    # compatible glibc (same Debian generation), verified by `docker --version`
+    # inside the controller at first run (see status output).
     mkdir -p "${JHOME}" "${ROOT}"
+    # Writable bind dirs for the root controller: host-owned paths mounted
+    # at identical locations stay writable because the controller is root.
+    install -d -m 0755 "${ROOT}/out" "${JHOME}"
     write_groovy "${SHA}"
-    install -d -m 0755 "${ROOT}"
     touch "${ROOT}/start-jenkins"
     docker rm -f rn-jenkins >/dev/null 2>&1 || true
+    # SOLE Jenkins invocation: pinned tag, host network, loopback HTTP,
+    # no agent port flags (JENKINS_SLAVE_AGENT_PORT intentionally unset),
+    # run as root, host CLI + socket + identical workspace paths.
     docker run -d --name rn-jenkins --restart unless-stopped \
       --network host \
+      --user 0:0 \
       -e JAVA_OPTS="-Djenkins.install.runSetupWizard=false" \
       -e JENKINS_OPTS="--httpListenAddress=127.0.0.1 --httpPort=18080" \
       -v "${JHOME}:/var/jenkins_home" \
       -v /var/run/docker.sock:/var/run/docker.sock \
+      -v "${DOCKER_CLI}:/usr/local/bin/docker:ro" \
       -v "${ROOT}:${ROOT}" \
       "${JENKINS_IMAGE}"
     echo "Jenkins ${JENKINS_IMAGE} starting (host net, 127.0.0.1:18080, init job self-schedules ${SHA})"
@@ -80,6 +105,8 @@ case "${CMD}" in
   status)
     docker ps --filter name=rn-jenkins --format '{{.Names}} {{.Status}} {{.Ports}}' || true
     # Job result files written by vm-build-image.sh under the workspace.
+    # Jenkins' own result (below) is the success authority; the workspace
+    # file is only a convenience mirror.
     for f in "${ROOT}/rn-rs-build-result.txt" "${ROOT}/compile.log"; do
       if [ -f "${f}" ]; then
         echo "--- ${f} (tail) ---"

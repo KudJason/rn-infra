@@ -12,7 +12,7 @@ pin, same fmt/clippy/test/release/claim steps, same geofences).
   (this VM has no proven NAT without it; IAP is denied for the operator).
 - **Tagged firewall**: priority 900 allows tcp/22 **only** from
   `var.operator_cidr` (a /32 you must supply, e.g. `203.0.113.7/32`;
-  `null` disables SSH ingress), then priority 65535 **deny-all ingress**
+  `null` disables SSH ingress), then priority 950 **deny-all ingress**
   for this VM's tag. Project default rules otherwise allow SSH broadly;
   the deny wins for every other port/source. **No public Jenkins.**
 - **Jenkins loopback only**: official container `jenkins/jenkins:2.555.3-lts-jdk21`
@@ -54,19 +54,19 @@ gcloud compute ssh rn-rs-build-ephemeral --zone=us-central1-b --project=rural-ne
 
 # 3. When SUCCESS: download archive + checksum + manifest digest + log
 gcloud compute ssh rn-rs-build-ephemeral --zone=us-central1-b --project=rural-neighbor-1 \
-  --command 'cat /opt/rn-rs-build/rn-rs-build-result.txt /opt/rn-rs-build/rn-rs-6fe3100.tar.sha256 /opt/rn-rs-build/rn-rs-6fe3100.manifest-digest'
+  --command 'cat /opt/rn-rs-build/rn-rs-build-result.txt /opt/rn-rs-build/rn-rs-6fe3100.tar.sha256 /opt/rn-rs-build/rn-rs-6fe3100.config-digest'
 gcloud compute ssh rn-rs-build-ephemeral --zone=us-central1-b --project=rural-neighbor-1 \
   --command 'cat /opt/rn-rs-build/rn-rs-6fe3100.tar' > /tmp/rn-rs-6fe3100.tar
 gcloud compute ssh rn-rs-build-ephemeral --zone=us-central1-b --project=rural-neighbor-1 \
   --command 'cat /opt/rn-rs-build/compile.log' > /tmp/rn-rs-compile.log
 
-# 4. Import on rn-rs-dev-vm (containerd; manifest-digest verified)
+# 4. Import on rn-rs-dev-vm (sudo k3s ctr; .config.digest proof)
 gcloud compute ssh rn-rs-dev-vm --zone=us-central1-b --project=rural-neighbor-1 \
   --command 'cat > /tmp/rn-rs-6fe3100.tar' < /tmp/rn-rs-6fe3100.tar
-MANIFEST=$(cat /tmp/rn-rs-6fe3100.manifest-digest)
+CONFIG=$(cat /tmp/rn-rs-6fe3100.config-digest)
 gcloud compute ssh rn-rs-dev-vm --zone=us-central1-b --project=rural-neighbor-1 \
-  --command "bash /opt/rn-rs-build/scripts/import-on-dev-vm.sh /tmp/rn-rs-6fe3100.tar ${MANIFEST}"
-# -> prints IMAGE_DIGEST=sha256:... (== manifest digest; deploy pin)
+  --command "bash /opt/rn-rs-build/scripts/import-on-dev-vm.sh /tmp/rn-rs-6fe3100.tar ${CONFIG}"
+# -> prints IMAGE_DIGEST=sha256:... (REAL manifest digest from containerd; deploy pin)
 
 # 5. Deploy (lead review gate; nothing auto-deploys), then cleanup (always)
 terraform -chdir=terraform/gcp-rs-build-ephemeral destroy
@@ -79,8 +79,13 @@ Compiler `rust:1.99.1-bookworm` (asserted in-script); `cargo fmt --check` →
 test for package **`rn-jobs` / `--test claim_it`** with **exactly-one**
 path assertion (hollow success refused) → five binaries + claim-it size/ELF
 checks → geofences @ `2d918e8` → `docker build` (REVISION + oci label) →
-`docker save` + archive sha256 + manifest digest. Result line:
-`rn-rs-build-result.txt` = `SUCCESS image=... manifest=... archive_sha256=...`.
+`docker save` + archive sha256 + **config digest** (docker `.Id` is the
+config digest, NOT the manifest digest). On import, `sudo k3s ctr content get`
+must show `.config.digest` equal to it; the deploy pin is the REAL manifest
+digest resolved there. Result line:
+`rn-rs-build-result.txt` = `SUCCESS image=... config=... archive_sha256=...`.
+Jenkins runs as root (`--user 0:0`, single-purpose VM) with the host Docker
+CLI bind-mounted read-only + host socket, so job commands are host commands.
 
 ## Notes
 

@@ -162,18 +162,23 @@ docker save -o "${ARCHIVE}" "${IMAGE}:${TAG_SHORT}"
 LOCAL_ID="$(docker images --no-trunc --format '{{.ID}}' "${IMAGE}:${TAG_SHORT}")"
 echo "local image id: ${LOCAL_ID}"
 printf '%s\n' "${LOCAL_ID}" > "${ROOT}/rn-rs-${TAG_SHORT}.id"
-# Manifest digest of the saved image (config digest authority for import).
-MANIFEST_DIGEST="$(docker inspect --format '{{.Id}}' "${IMAGE}:${TAG_SHORT}")"
-case "${MANIFEST_DIGEST}" in
+# docker inspect .Id is the CONFIG digest, NOT the manifest digest.
+# (Lead review: conflating them breaks CRI verification.) The build
+# machine's authority is therefore written as .config-digest + .id (same
+# value, two names for grep-ability); the imported MANIFEST digest is
+# resolved on rn-rs-dev-vm via `ctr content get` (.config.digest must
+# equal this) — see scripts/import-on-dev-vm.sh.
+CONFIG_DIGEST="$(docker inspect --format '{{.Id}}' "${IMAGE}:${TAG_SHORT}")"
+case "${CONFIG_DIGEST}" in
   sha256:*) ;;
-  *) die "image id is not a sha256 digest: ${MANIFEST_DIGEST}" ;;
+  *) die "image id is not a sha256 digest: ${CONFIG_DIGEST}" ;;
 esac
-printf '%s\n' "${MANIFEST_DIGEST}" > "${ROOT}/rn-rs-${TAG_SHORT}.manifest-digest"
-echo "manifest digest: ${MANIFEST_DIGEST}"
+printf '%s\n' "${CONFIG_DIGEST}" > "${ROOT}/rn-rs-${TAG_SHORT}.config-digest"
+echo "config digest (docker .Id): ${CONFIG_DIGEST}"
 sha256="$(sha256sum "${ARCHIVE}" | awk '{print $1}')"
 printf 'sha256:%s\n' "${sha256}" > "${ROOT}/rn-rs-${TAG_SHORT}.tar.sha256"
 echo "archive: ${ARCHIVE} ($(du -h "${ARCHIVE}" | awk '{print $1}'))"
 echo "archive sha256: sha256:${sha256}"
 echo "image: ${IMAGE}:${TAG_SHORT} (rev ${GIT_SHA})"
-printf 'SUCCESS image=%s:%s manifest=%s archive_sha256=sha256:%s\n' "${IMAGE}" "${TAG_SHORT}" "${MANIFEST_DIGEST}" "${sha256}" | tee "${RESULT_FILE}"
+printf 'SUCCESS image=%s:%s config=%s archive_sha256=sha256:%s\n' "${IMAGE}" "${TAG_SHORT}" "${CONFIG_DIGEST}" "${sha256}" | tee "${RESULT_FILE}"
 step "done: stream ${ARCHIVE} back over SSH; import on rn-rs-dev-vm via scripts/import-on-dev-vm.sh"

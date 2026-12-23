@@ -1,75 +1,90 @@
 #!/usr/bin/env bash
-# import-on-dev-vm.sh <archive.tar> [expected-manifest-digest]
-# Run ON rn-rs-dev-vm (k3s target) after streaming the archive in.
-# Uses containerd import (k3s) so NO registry and NO new PAT are needed.
-# Name normalization proof (lead review fix): a docker-save tar preserves
-# the config digest (image id) but the CONSUMER pins by manifest digest
-# after import. This script therefore:
-#   1. verifies the archive sha256 sidecar,
-#   2. imports, then resolves BOTH digests from containerd:
-#      - config digest  (docker image id == manifest config, from save)
-#      - manifest digest (ctr images ls digest column for the tag)
-#   3. requires the manifest digest to equal the expected digest when the
-#      caller supplies it (vm-build-image.sh .manifest-digest), and tags
-#      the image as ghcr.io/kudjason/rn-rs@<manifest-digest> so deploy.sh
-#      pins exactly what the kubelet will pull.
+# import-on-dev-vm.sh <archive.tar> <expected-config-digest>
+# Run ON rn-rs-dev-vm (k3s target). No registry, no PAT.
+# Digest discipline (lead review): docker's image .Id is the CONFIG digest,
+# NOT the manifest digest. The build machine therefore supplies the CONFIG
+# digest (rn-rs-<tag>.config-digest). After `ctr images import` this script:
+#   1. MANDATORILY verifies the archive sha256 sidecar (absent = failure),
+#   2. resolves the imported image's manifest via `k3s ctr images ls`,
+#   3. fetches the manifest blob with `k3s ctr content get` and requires
+#      .config.digest == expected config digest (content-address proof),
+#   4. verified CRI alias = ghcr.io/kudjason/rn-rs@<real-manifest-digest>,
+#      which is what deploy.sh must pin.
+# All ctr invocations go through `sudo k3s ctr` (k3s containerd namespace).
 set -euo pipefail
 
 ARCHIVE="${1:-}"
-EXPECTED_DIGEST="${2:-}"
-[ -n "${ARCHIVE}" ] && [ -f "${ARCHIVE}" ] || { echo "usage: $0 <archive.tar> [expected-manifest-digest]" >&2; exit 2; }
+EXPECTED_CONFIG="${2:-}"
+[ -n "${ARCHIVE}" ] && [ -f "${ARCHIVE}" ] || { echo "usage: $0 <archive.tar> <expected-config-digest>" >&2; exit 2; }
+[ -n "${EXPECTED_CONFIG}" ] || { echo "usage: $0 <archive.tar> <expected-config-digest> (from rn-rs-<tag>.config-digest)" >&2; exit 2; }
+case "${EXPECTED_CONFIG}" in
+  sha256:*) ;;
+  *) echo "error: expected config digest must be sha256:... (got '${EXPECTED_CONFIG}')" >&2; exit 2 ;;
+esac
 IMAGE="ghcr.io/kudjason/rn-rs"
-TAG_HINT="$(printf '%s' "$(basename "${ARCHIVE}")" | sed -n 's/^rn-rs-\([0-9a-f]\{7\}\).*/\1/p')"
-TAG="${TAG_HINT:-latest}"
+TAG="$(printf '%s' "$(basename "${ARCHIVE}")" | sed -n 's/^rn-rs-\([0-9a-f]\{7\}\).*/\1/p')"
+[ -n "${TAG}" ] || TAG="latest"
 
 die() { echo "[import] ERROR: $*" >&2; exit 1; }
 step() { printf '\n=== [import] %s ===\n' "$*"; }
 
-command -v ctr >/dev/null 2>&1 || die "ctr not found (k3s containerd expected)"
-SOCK="${K3S_CONTAINERD_SOCK:-/run/k3s/containerd/containerd.sock}"
-[ -S "${SOCK}" ] || die "k3s containerd socket missing: ${SOCK}"
-CTR="ctr -a ${SOCK} -n k8s.io"
-if ! sudo -n true 2>/dev/null; then CTR="sudo ${CTR}"; fi
+command -v k3s >/dev/null 2>&1 || die "k3s not found on this VM (expected rn-rs-dev-vm)"
 
-step "verify archive checksum"
-if [ -f "${ARCHIVE}.sha256" ]; then
-  expected="$(awk '{print $1}' "${ARCHIVE}.sha256" | sed 's/^sha256://')"
-  actual="$(sha256sum "${ARCHIVE}" | awk '{print $1}')"
-  [ "${expected}" = "${actual}" ] || die "archive sha256 mismatch (expected ${expected}, got ${actual})"
-  echo "archive sha256 ok: sha256:${actual}"
-else
-  echo "note: no .sha256 sidecar; continuing without archive checksum verification"
-fi
+step "mandatory archive sha256 verification"
+SIDECAR="${ARCHIVE}.sha256"
+[ -f "${SIDECAR}" ] || die "missing mandatory sidecar ${SIDECAR} (stream it with the archive)"
+expected_archive="$(awk '{print $1}' "${SIDECAR}" | sed 's/^sha256://')"
+actual_archive="$(sha256sum "${ARCHIVE}" | awk '{print $1}')"
+[ "${expected_archive}" = "${actual_archive}" ] \
+  || die "archive sha256 mismatch (expected ${expected_archive}, got ${actual_archive})"
+echo "archive sha256 ok: sha256:${actual_archive}"
 
-step "import into k3s containerd"
-${CTR} images import "${ARCHIVE}" || die "ctr import failed"
+step "import into k3s containerd (sudo k3s ctr)"
+sudo k3s ctr images import "${ARCHIVE}" || die "k3s ctr images import failed"
 
-step "normalize name + resolve digests"
-# docker save keeps <name>:<tag>; ensure our canonical tag exists.
-${CTR} images tag "${IMAGE}:${TAG}" "${IMAGE}:${TAG}" >/dev/null 2>&1 || true
-LISTING="$(${CTR} images ls)"
+step "resolve imported manifest (sudo k3s ctr images ls)"
+LISTING="$(sudo k3s ctr images ls)"
 echo "${LISTING}" | sed 's/^/[import] /'
 MANIFEST_DIGEST="$(printf '%s' "${LISTING}" | awk -v img="${IMAGE}:${TAG}" '$1==img {print $3; exit}')"
-[ -n "${MANIFEST_DIGEST}" ] || die "could not resolve manifest digest for ${IMAGE}:${TAG}"
-echo "manifest digest (ctr): ${MANIFEST_DIGEST}"
-
-if [ -n "${EXPECTED_DIGEST}" ]; then
-  case "${EXPECTED_DIGEST}" in
-    sha256:*) ;;
-    *) die "expected digest must be sha256:... (got '${EXPECTED_DIGEST}')" ;;
-  esac
-  [ "${MANIFEST_DIGEST}" = "${EXPECTED_DIGEST}" ] \
-    || die "manifest digest mismatch: containerd=${MANIFEST_DIGEST} expected=${EXPECTED_DIGEST}"
-  echo "manifest digest matches expected (build-machine proof): OK"
-else
-  echo "note: no expected digest supplied; manifest digest above is the deploy pin"
+# Fallback: any line for this repo+tag (column drift across k3s versions).
+if [ -z "${MANIFEST_DIGEST}" ]; then
+  MANIFEST_DIGEST="$(printf '%s' "${LISTING}" | grep "^${IMAGE}:${TAG} " | awk '{print $3; exit}')"
 fi
+[ -n "${MANIFEST_DIGEST}" ] || die "could not resolve manifest digest for ${IMAGE}:${TAG} via k3s ctr images ls"
+case "${MANIFEST_DIGEST}" in
+  sha256:*) ;;
+  *) die "resolved digest is not sha256:... (${MANIFEST_DIGEST})" ;;
+esac
+echo "real manifest digest: ${MANIFEST_DIGEST}"
 
-# Alias by digest so the deployment pins ghcr.io/kudjason/rn-rs@<digest>.
-${CTR} images tag "${IMAGE}:${TAG}" "${IMAGE}@${MANIFEST_DIGEST}" >/dev/null 2>&1 || true
+step "content-address proof: manifest .config.digest == expected config digest"
+# Fetch the manifest blob and read .config.digest. `k3s ctr content get`
+# (via sudo) is the authority; the kubelet/CRI sees exactly this blob.
+MANIFEST_JSON="$(sudo k3s ctr content get "${MANIFEST_DIGEST}" 2>/dev/null)" \
+  || die "sudo k3s ctr content get ${MANIFEST_DIGEST} failed"
+IMPORTED_CONFIG="$(printf '%s' "${MANIFEST_JSON}" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    print("")
+    sys.exit(0)
+cfg = (d.get("config") or {}).get("digest", "")
+print(cfg)
+')"
+[ -n "${IMPORTED_CONFIG}" ] || die "manifest ${MANIFEST_DIGEST} has no .config.digest (not an OCI image manifest?)"
+echo "imported .config.digest: ${IMPORTED_CONFIG}"
+echo "expected config digest:  ${EXPECTED_CONFIG}"
+[ "${IMPORTED_CONFIG}" = "${EXPECTED_CONFIG}" ] \
+  || die "config digest mismatch: imported=${IMPORTED_CONFIG} expected=${EXPECTED_CONFIG}"
+echo "config digest proof: OK (.config.digest matches build machine)"
+
+step "verified CRI alias by real manifest digest"
+sudo k3s ctr images tag "${IMAGE}:${TAG}" "${IMAGE}@${MANIFEST_DIGEST}" >/dev/null 2>&1 || true
 echo "alias: ${IMAGE}@${MANIFEST_DIGEST}"
+sudo k3s ctr images ls | grep "${IMAGE}" | sed 's/^/[import] /' || true
 
-step "digest for deploy.sh"
+step "digest for deploy.sh (real manifest digest)"
 echo "IMAGE_DIGEST=${MANIFEST_DIGEST}"
 echo "deploy: bash deploy/dev/deploy.sh ${MANIFEST_DIGEST}"
-step "done (no registry, no PAT; name+digest normalized)"
+step "done (archive hash + config proof + manifest alias; no registry, no PAT)"
