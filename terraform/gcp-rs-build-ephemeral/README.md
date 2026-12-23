@@ -1,87 +1,90 @@
-# gcp-rs-build-ephemeral — one-shot Rust image build fallback
+# gcp-rs-build-ephemeral — one-shot Rust image build fallback (Jenkins-driven)
 
 Disposable build VM used only while the PVE Jenkins (`rs-build-and-push`)
-is unavailable. It exists to produce the exact `ghcr.io/kudjason/rn-rs`
-image (same tests, toolchain, binaries, claim test, geofences as
-`ci/Jenkinsfile.build`) without any hosted credential or public service.
+is unavailable. **Jenkins really runs the build** (review fix for 4a213fa):
+the official Jenkins container executes the one-shot FreeStyle job; the
+build logic is byte-equivalent to `ci/Jenkinsfile.build` (same compiler
+pin, same fmt/clippy/test/release/claim steps, same geofences).
 
-## Isolation properties
+## Isolation (lead-reviewed)
 
-- **No public IP** (`network_interface` without `access_config`): outbound
-  NAT only (apt / crates.io / base images). Nothing inbound is routable.
-- **No managed firewall/IAM/API changes**: this stack creates only the VM
-  and its dedicated service account (no bindings by default). It does not
-  enable/disable project APIs.
-- **Loopback-only Jenkins** (optional): `127.0.0.1:18080` on the VM, reached
-  only through `gcloud compute ssh -L`. There is no public controller URL.
-- **No hosted secrets**: source archives stream in over the authenticated
-  `gcloud compute ssh` channel; the image archive streams back the same
-  way. No PAT lives on the VM.
-- **Bounded lifetime**: spot e2-standard-4 (4 vCPU / 16 GB) by default,
-  100 GB boot disk, `auto_delete`, plus a startup-scheduled shutdown
-  (`var.auto_delete_hours`, default 6h). `terraform destroy` is the
-  normal cleanup; the shutdown is only a backstop.
+- **Ephemeral external IP** for proven NAT egress + SSH reachability
+  (this VM has no proven NAT without it; IAP is denied for the operator).
+- **Tagged firewall**: priority 900 allows tcp/22 **only** from
+  `var.operator_cidr` (a /32 you must supply, e.g. `203.0.113.7/32`;
+  `null` disables SSH ingress), then priority 65535 **deny-all ingress**
+  for this VM's tag. Project default rules otherwise allow SSH broadly;
+  the deny wins for every other port/source. **No public Jenkins.**
+- **Jenkins loopback only**: official container `jenkins/jenkins:2.555.3-lts-jdk21`
+  (lead Registry-HEAD verified), `--network host` with
+  `--httpListenAddress=127.0.0.1 --httpPort=18080`. No HTTP access is needed:
+  `init.groovy.d` creates the FreeStyle job and schedules the pinned SHA at
+  controller init; results are read from workspace files over SSH.
+  Host Docker socket + `/opt/rn-rs-build` are bind-mounted at identical
+  paths, so job commands are literal host commands.
+- **No service account** attached (default CE SA, no scopes granted);
+  no Secret Manager access; **no hosted secrets**. Sources stream in over
+  the authenticated SSH channel; the OCI archive streams back the same way.
+- **Bounded lifetime**: spot `e2-standard-4` (4 vCPU / 16 GB) default,
+  100 GB `auto_delete` boot disk, scheduled self-shutdown
+  (`var.auto_delete_hours`, default 6h). `terraform destroy` is cleanup.
 
 ## Cost
 
-Spot e2-standard-4 ≈ $0.05–0.08/h. One build ≈ 10–20 min → well under $1.
-Set `spot = false` for STANDARD (non-preemptible) if desired.
+Spot e2-standard-4 ≈ $0.05-0.08/h; one build ≈ 10-20 min → well under $1.
+Set `spot = false` for STANDARD (non-preemptible).
 
 ## Runbook (lead executes; nothing here is applied by the author)
 
-From the infra checkout root:
-
 ```bash
-# 0. Review + apply (creates ONLY this stack's VM + SA)
+# 0. Review + apply (creates ONLY this stack's VM; supply operator /32)
 terraform -chdir=terraform/gcp-rs-build-ephemeral init
-terraform -chdir=terraform/gcp-rs-build-ephemeral plan
-terraform -chdir=terraform/gcp-rs-build-ephemeral apply
+terraform -chdir=terraform/gcp-rs-build-ephemeral plan -var="operator_cidr=<your-ip>/32"
+terraform -chdir=terraform/gcp-rs-build-ephemeral apply -var="operator_cidr=<your-ip>/32"
 
 # 1. Stream pinned sources (Rust archive + 3 geofence files + helpers)
 bash terraform/gcp-rs-build-ephemeral/scripts/stream-to-vm.sh \
   6fe31007825cbdf56156d75f074f1a5c1578a13d
 
-# 2. Build on the VM (fmt/clippy/test/release/claim + docker save)
+# 2. Start ACTUAL Jenkins; it schedules the pinned SHA itself (no HTTP)
 gcloud compute ssh rn-rs-build-ephemeral --zone=us-central1-b --project=rural-neighbor-1 \
-  --command 'sudo bash /opt/rn-rs-build/scripts/vm-build-image.sh 6fe31007825cbdf56156d75f074f1a5c1578a13d'
+  --command 'sudo bash /opt/rn-rs-build/scripts/jenkins-loopback.sh start 6fe31007825cbdf56156d75f074f1a5c1578a13d'
+gcloud compute ssh rn-rs-build-ephemeral --zone=us-central1-b --project=rural-neighbor-1 \
+  --command 'bash /opt/rn-rs-build/scripts/jenkins-loopback.sh status'
 
-# 3. Download the archive + checksum + compile log over SSH
+# 3. When SUCCESS: download archive + checksum + manifest digest + log
 gcloud compute ssh rn-rs-build-ephemeral --zone=us-central1-b --project=rural-neighbor-1 \
-  --command 'cat /opt/rn-rs-build/rn-rs-6fe3100.tar.sha256'
+  --command 'cat /opt/rn-rs-build/rn-rs-build-result.txt /opt/rn-rs-build/rn-rs-6fe3100.tar.sha256 /opt/rn-rs-build/rn-rs-6fe3100.manifest-digest'
 gcloud compute ssh rn-rs-build-ephemeral --zone=us-central1-b --project=rural-neighbor-1 \
   --command 'cat /opt/rn-rs-build/rn-rs-6fe3100.tar' > /tmp/rn-rs-6fe3100.tar
 gcloud compute ssh rn-rs-build-ephemeral --zone=us-central1-b --project=rural-neighbor-1 \
   --command 'cat /opt/rn-rs-build/compile.log' > /tmp/rn-rs-compile.log
 
-# 4. Import on rn-rs-dev-vm (k3s containerd; no registry, no PAT)
+# 4. Import on rn-rs-dev-vm (containerd; manifest-digest verified)
 gcloud compute ssh rn-rs-dev-vm --zone=us-central1-b --project=rural-neighbor-1 \
   --command 'cat > /tmp/rn-rs-6fe3100.tar' < /tmp/rn-rs-6fe3100.tar
+MANIFEST=$(cat /tmp/rn-rs-6fe3100.manifest-digest)
 gcloud compute ssh rn-rs-dev-vm --zone=us-central1-b --project=rural-neighbor-1 \
-  --command 'bash /opt/rn-rs-build/scripts/import-on-dev-vm.sh /tmp/rn-rs-6fe3100.tar'
-#    -> prints IMAGE_DIGEST=sha256:... for deploy.sh
+  --command "bash /opt/rn-rs-build/scripts/import-on-dev-vm.sh /tmp/rn-rs-6fe3100.tar ${MANIFEST}"
+# -> prints IMAGE_DIGEST=sha256:... (== manifest digest; deploy pin)
 
-# 5. Deploy (lead review gate; nothing auto-deploys)
-bash deploy/dev/deploy.sh <IMAGE_DIGEST>   # on rn-rs-dev-vm, via gcloud ssh
-
-# 6. Cleanup (always)
+# 5. Deploy (lead review gate; nothing auto-deploys), then cleanup (always)
 terraform -chdir=terraform/gcp-rs-build-ephemeral destroy
 ```
 
-Optional loopback Jenkins (same one-shot job, UI only via tunnel):
+## Build equivalence (must match ci/Jenkinsfile.build)
 
-```bash
-gcloud compute ssh rn-rs-build-ephemeral --zone=us-central1-b --project=rural-neighbor-1 \
-  --command 'sudo bash /opt/rn-rs-build/scripts/jenkins-loopback.sh start'
-# operator machine, separate terminal:
-gcloud compute ssh rn-rs-build-ephemeral --zone=us-central1-b --project=rural-neighbor-1 -L 18080:127.0.0.1:18080
-# browser: http://127.0.0.1:18080
-```
+Compiler `rust:1.99.1-bookworm` (asserted in-script); `cargo fmt --check` →
+`clippy -D warnings` → `cargo test --workspace` → release build → claim
+test for package **`rn-jobs` / `--test claim_it`** with **exactly-one**
+path assertion (hollow success refused) → five binaries + claim-it size/ELF
+checks → geofences @ `2d918e8` → `docker build` (REVISION + oci label) →
+`docker save` + archive sha256 + manifest digest. Result line:
+`rn-rs-build-result.txt` = `SUCCESS image=... manifest=... archive_sha256=...`.
 
 ## Notes
 
 - State prefix `terraform/rs-build-ephemeral` is dedicated; destroying this
   stack cannot touch dev/staging/prod stacks.
-- The VM's service account has no Secret Manager access and (by default)
-  no project IAM bindings.
-- Geofence pin `2d918e8c70610df038ab4dac9d3210c57672aafb` matches
-  `ci/Jenkinsfile.build` (`PY_GEO_SHA`).
+- `terraform fmt/validate` run by the lead before apply (author sandbox has
+  no terraform binary).

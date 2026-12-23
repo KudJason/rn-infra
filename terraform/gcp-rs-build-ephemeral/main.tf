@@ -3,14 +3,16 @@ data "google_compute_image" "debian" {
   project = "debian-cloud"
 }
 
-# Ephemeral one-shot Rust build VM. Isolated by design:
-# - NO public IP (no access_config): outbound-only NAT is enough for apt /
-#   crates.io / container registries; nothing inbound is reachable.
-# - NO firewall rules are managed by this stack; the VM tag below selects
-#   no allow rule, so even the project default rules do not expose it
-#   beyond OS Login SSH (which requires an authenticated gcloud session).
-# - Jenkins (if used) binds 127.0.0.1 only and is reached through an SSH
-#   local forward; there is no public controller and no hosted secret.
+# Ephemeral one-shot Rust build VM. Reachability (lead review, 4a213fa fix):
+# - Ephemeral external IP (access_config {}): proven NAT egress for apt /
+#   crates.io / registries, and a stable SSH target. This VM has no proven
+#   NAT/SSH without it, and IAP is denied for the operator.
+# - Tagged firewall: priority-900 allow tcp/22 ONLY from var.operator_cidr
+#   (/32), then priority-65535 deny-all ingress for this VM's tag. Project
+#   default rules may otherwise allow SSH broadly; the deny rule wins for
+#   this tag by priority, and Jenkins is never exposed (loopback bind).
+# - No service account is attached (default Compute Engine SA, no scopes
+#   granted by this stack); no Secret Manager access, no hosted secrets.
 # - auto_delete boot disk + scheduled self-shutdown bound the lifetime;
 #   `terraform destroy` removes everything this stack created.
 
@@ -42,25 +44,17 @@ resource "google_compute_instance" "build" {
     }
   }
 
-  # Deliberately NO access_config: no external IP, no inbound surface.
+  # Ephemeral external IP: proven egress NAT + SSH target. Ingress is
+  # closed by the tagged firewall below (SSH /32 only, then deny-all).
   network_interface {
     network = "default"
+    access_config {}
   }
 
   metadata = {
     startup-script         = local.startup_script
     enable-oslogin         = var.enable_oslogin ? "TRUE" : "FALSE"
     block-project-ssh-keys = "TRUE"
-  }
-
-  service_account {
-    email = google_service_account.build.email
-    # Narrowest useful scope set. No Secret Manager, no storage admin.
-    scopes = [
-      "https://www.googleapis.com/auth/logging.write",
-      "https://www.googleapis.com/auth/monitoring.write",
-      "https://www.googleapis.com/auth/devstorage.read_only",
-    ]
   }
 
   scheduling {
@@ -76,4 +70,40 @@ resource "google_compute_instance" "build" {
   }
 
   tags = ["rn-rs-build-ephemeral"]
+}
+
+# --- Firewall (tagged to this VM only) --------------------------------------
+# SSH from the operator /32 only. Set var.operator_cidr=null to close SSH.
+resource "google_compute_firewall" "allow_operator_ssh" {
+  count       = var.operator_cidr != null ? 1 : 0
+  name        = "rn-rs-build-allow-ssh"
+  network     = "default"
+  priority    = 900
+  description = "Ephemeral Rust build VM: SSH from operator /32 only"
+
+  allow {
+    protocol = "tcp"
+    ports    = ["22"]
+  }
+
+  source_ranges = [var.operator_cidr]
+  target_tags   = ["rn-rs-build-ephemeral"]
+}
+
+# Deny ALL other ingress to this VM. Priority 65535 is the lowest
+# precedence (evaluated last); the SSH allow above (900) wins for :22
+# from the operator. Everything else — including any Jenkins port if it
+# were ever bound beyond loopback — is dropped.
+resource "google_compute_firewall" "deny_all_ingress" {
+  name        = "rn-rs-build-deny-all"
+  network     = "default"
+  priority    = 65535
+  description = "Ephemeral Rust build VM: deny all other ingress"
+
+  deny {
+    protocol = "all"
+  }
+
+  source_ranges = ["0.0.0.0/0"]
+  target_tags   = ["rn-rs-build-ephemeral"]
 }

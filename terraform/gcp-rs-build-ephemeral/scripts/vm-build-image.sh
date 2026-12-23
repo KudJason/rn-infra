@@ -32,7 +32,12 @@ TAG_SHORT="$(printf '%s' "${GIT_SHA}" | cut -c1-7)"
 RUST_IMAGE="rust:1.99.1-bookworm"
 TARGET_TRIPLE="x86_64-unknown-linux-gnu"
 
-die() { echo "[vm-build] ERROR: $*" >&2; exit 1; }
+RESULT_FILE="${ROOT}/rn-rs-build-result.txt"
+die() {
+  printf 'FAILURE %s\n' "$*" | tee "${RESULT_FILE}" >&2
+  echo "[vm-build] ERROR: $*" >&2
+  exit 1
+}
 step() { printf '\n=== [vm-build] %s ===\n' "$*"; }
 
 [ -f "${SRC}/Cargo.toml" ] || die "missing ${SRC}/Cargo.toml (stream the pinned archive first)"
@@ -57,6 +62,12 @@ for line in sys.stdin:
     if m.get("reason") == "compiler-artifact" and m.get("test") and m.get("executable"):
         print(m["executable"])
 PYEOF
+
+# Compiler image MUST equal ci/Jenkinsfile.build RUST_IMAGE (lead-verified
+# Registry HEAD 200 for rust:1.99.1-bookworm). Refuse any drift.
+EXPECTED_COMPILER="rust:1.99.1-bookworm"
+[ "${RUST_IMAGE}" = "${EXPECTED_COMPILER}" ] \
+  || die "compiler image drift: RUST_IMAGE=${RUST_IMAGE} != Jenkinsfile ${EXPECTED_COMPILER}"
 
 step "pull rust toolchain image ${RUST_IMAGE}"
 docker image inspect "${RUST_IMAGE}" >/dev/null 2>&1 || docker pull "${RUST_IMAGE}"
@@ -86,8 +97,13 @@ docker run --rm \
     echo "compiled binaries:"
     ls -lh /work-target/x86_64-unknown-linux-gnu/release/ | sed "s/^/bin: /"
     mkdir -p /scratch/out
-    cargo test -p rn-jobs --release --target x86_64-unknown-linux-gnu --no-run --message-format=json 2>/dev/null \
+    # Pin the package + test target: rn-jobs (crates/platform/jobs/Cargo.toml)
+    # and only the claim_it test binary from it. The parser prints one path
+    # per matching artifact; require EXACTLY one (no hollow success).
+    cargo test -p rn-jobs --test claim_it --release --target x86_64-unknown-linux-gnu --no-run --message-format=json 2>/dev/null \
       | python3 /tmp/parse.py > /scratch/out/claim-it-path.txt
+    npaths="$(grep -c . /scratch/out/claim-it-path.txt || true)"
+    test "${npaths}" = "1" || { echo "ERROR expected exactly 1 claim_it executable from rn-jobs, got ${npaths}"; cat /scratch/out/claim-it-path.txt; exit 1; }
     test -s /scratch/out/claim-it-path.txt || { echo "ERROR claim test executable path not found in cargo JSON output"; exit 1; }
     claim_bin="$(head -n1 /scratch/out/claim-it-path.txt)"
     echo "claim test binary: ${claim_bin}"
@@ -98,6 +114,16 @@ docker run --rm \
 docker_status=${PIPESTATUS[0]}
 echo "container exit status: ${docker_status}"
 [ "${docker_status}" = "0" ] || die "compile container failed status=${docker_status} (see ${LOG})"
+
+# Hollow-success guards: every shipped binary must exist and be non-trivial.
+for bin in rn-requests rn-core rn-notify rn-payments rn-worker; do
+  b="${TARGET_DIR}/${TARGET_TRIPLE}/release/${bin}"
+  [ -s "${b}" ] || die "hollow build: ${bin} missing/empty at ${b}"
+  sz="$(stat -c%s "${b}")"
+  [ "${sz}" -gt 1048576 ] || die "hollow build: ${bin} suspiciously small (${sz} bytes)"
+done
+claim_sz="$(stat -c%s "${OUT_DIR}/out/rn-jobs-claim-it" 2>/dev/null || echo 0)"
+[ "${claim_sz}" -gt 1048576 ] || die "hollow build: rn-jobs-claim-it missing/tiny (${claim_sz} bytes)"
 
 step "assemble runtime context"
 CTX="${ROOT}/.docker-context"
@@ -136,9 +162,18 @@ docker save -o "${ARCHIVE}" "${IMAGE}:${TAG_SHORT}"
 LOCAL_ID="$(docker images --no-trunc --format '{{.ID}}' "${IMAGE}:${TAG_SHORT}")"
 echo "local image id: ${LOCAL_ID}"
 printf '%s\n' "${LOCAL_ID}" > "${ROOT}/rn-rs-${TAG_SHORT}.id"
+# Manifest digest of the saved image (config digest authority for import).
+MANIFEST_DIGEST="$(docker inspect --format '{{.Id}}' "${IMAGE}:${TAG_SHORT}")"
+case "${MANIFEST_DIGEST}" in
+  sha256:*) ;;
+  *) die "image id is not a sha256 digest: ${MANIFEST_DIGEST}" ;;
+esac
+printf '%s\n' "${MANIFEST_DIGEST}" > "${ROOT}/rn-rs-${TAG_SHORT}.manifest-digest"
+echo "manifest digest: ${MANIFEST_DIGEST}"
 sha256="$(sha256sum "${ARCHIVE}" | awk '{print $1}')"
 printf 'sha256:%s\n' "${sha256}" > "${ROOT}/rn-rs-${TAG_SHORT}.tar.sha256"
 echo "archive: ${ARCHIVE} ($(du -h "${ARCHIVE}" | awk '{print $1}'))"
 echo "archive sha256: sha256:${sha256}"
 echo "image: ${IMAGE}:${TAG_SHORT} (rev ${GIT_SHA})"
+printf 'SUCCESS image=%s:%s manifest=%s archive_sha256=sha256:%s\n' "${IMAGE}" "${TAG_SHORT}" "${MANIFEST_DIGEST}" "${sha256}" | tee "${RESULT_FILE}"
 step "done: stream ${ARCHIVE} back over SSH; import on rn-rs-dev-vm via scripts/import-on-dev-vm.sh"

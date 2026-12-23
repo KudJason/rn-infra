@@ -13,8 +13,13 @@ output "machine_type" {
   value       = google_compute_instance.build.machine_type
 }
 
+output "external_ip" {
+  description = "Ephemeral external IP (egress NAT + SSH target; ingress closed except operator /32 SSH)"
+  value       = google_compute_instance.build.network_interface[0].access_config[0].nat_ip
+}
+
 output "ssh_command" {
-  description = "SSH command (authenticated gcloud channel; OS Login, no public Jenkins)"
+  description = "SSH command (direct, from var.operator_cidr only; no IAP, no public Jenkins)"
   value       = "gcloud compute ssh ${google_compute_instance.build.name} --zone=${google_compute_instance.build.zone} --project=${var.project_id}"
 }
 

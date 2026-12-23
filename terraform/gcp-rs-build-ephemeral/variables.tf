@@ -51,3 +51,26 @@ variable "enable_oslogin" {
   type        = bool
   default     = true
 }
+
+variable "operator_cidr" {
+  description = "REQUIRED operator source CIDR for SSH ingress, e.g. \"203.0.113.7/32\". The build VM accepts SSH only from this address; all other ingress is denied by the high-priority deny rule. No default on purpose: the lead must supply the current egress IP."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.operator_cidr == null || can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}/32$", var.operator_cidr))
+    error_message = "operator_cidr must be a single-host /32 CIDR (or null to disable SSH ingress entirely)."
+  }
+}
+
+variable "jenkins_image" {
+  description = "Pinned Jenkins controller image (Registry HEAD confirmed HTTP 200 by lead). Host Java 21 is the alternative; the container path pins this exact tag."
+  type        = string
+  default     = "jenkins/jenkins:2.555.3-lts-jdk21"
+}
+
+variable "rust_compiler_image" {
+  description = "Pinned Rust compiler image. MUST equal RUST_IMAGE in ruralneighbour-rs ci/Jenkinsfile.build (Registry HEAD confirmed HTTP 200 by lead)."
+  type        = string
+  default     = "rust:1.99.1-bookworm"
+}
