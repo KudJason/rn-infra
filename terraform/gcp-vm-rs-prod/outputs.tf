@@ -38,6 +38,16 @@ output "backup_bucket" {
   value       = google_storage_bucket.rs_prod_backups.name
 }
 
+output "bootstrap_bucket" {
+  description = "Dedicated GCS bucket for pinned bootstrap archive (assets-<sha>.tar.gz) and status objects"
+  value       = google_storage_bucket.rs_prod_bootstrap.name
+}
+
+output "bootstrap_object" {
+  description = "Pinned archive object name (empty when bootstrap disabled: still named for upload reference)"
+  value       = "assets-${var.bootstrap_asset_sha}.tar.gz"
+}
+
 output "ssh_command" {
   description = "SSH command (IAP tunneling)"
   value       = "gcloud compute ssh ${google_compute_instance.rs_prod.name} --zone=${google_compute_instance.rs_prod.zone} --project=${var.project_id} --tunnel-through-iap"

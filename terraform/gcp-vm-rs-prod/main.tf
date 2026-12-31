@@ -25,8 +25,46 @@ resource "google_compute_disk" "data" {
 locals {
   # Plain replace (not templatefile) so shell ${...} expansions in the
   # script are left untouched; only the version placeholder is substituted.
-  startup_script = replace(file("${path.module}/startup-script.sh"), "__K3S_VERSION__", var.k3s_version)
+  base_startup_script = replace(file("${path.module}/startup-script.sh"), "__K3S_VERSION__", var.k3s_version)
+
+  # Declarative rollout tail: appended only when bootstrap_enabled.
+  # Substituted values are non-sensitive identifiers (bucket, SHAs,
+  # digest, project). The archive SHA-256 must be pinned by the
+  # uploader; an empty pin aborts on-VM before extraction.
+  bootstrap_tail = replace(
+    replace(
+      replace(
+        replace(
+          replace(
+            replace(
+              replace(
+                replace(
+                  file("${path.module}/bootstrap-tail.sh"),
+                  "__BOOTSTRAP_ENABLED__", var.bootstrap_enabled ? "true" : "false",
+                ),
+                "__BOOTSTRAP_BUCKET__", var.bootstrap_bucket_name,
+              ),
+              "__BOOTSTRAP_ASSET_SHA__", var.bootstrap_asset_sha,
+            ),
+            "__BOOTSTRAP_IMAGE_SHA__", var.bootstrap_image_sha,
+          ),
+          "__BOOTSTRAP_IMAGE_DIGEST__", var.bootstrap_image_digest,
+        ),
+        "__BOOTSTRAP_ARCHIVE_SHA256__", var.bootstrap_archive_sha256,
+      ),
+      "__BOOTSTRAP_PROJECT__", var.project_id,
+    ),
+    "\n", "\n",
+  )
+
+  startup_script = "${local.base_startup_script}\n${local.bootstrap_tail}"
 }
+
+# Rollout metadata changes (startup-script) require a reboot to run.
+# Terraform does not restart the instance on metadata updates, so the
+# operator restarts rn-rs-prod-vm explicitly after apply (documented
+# runbook step). Depends_on keeps bucket+SA grants ready before any
+# future instance replacement. No other VM is ever targeted.
 
 # Single-node k3s: control plane and workload share this one VM.
 # Scale-up paths (documented in README, not built now):

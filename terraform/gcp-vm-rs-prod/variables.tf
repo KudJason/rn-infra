@@ -103,3 +103,39 @@ variable "manage_project_iam" {
   type        = bool
   default     = false
 }
+
+variable "bootstrap_bucket_name" {
+  description = "Dedicated GCS bucket for the pinned deploy-assets archive and non-sensitive run status. Must be globally unique and empty at plan time."
+  type        = string
+  default     = "rn-rs-prod-bootstrap-rural-neighbor-1"
+}
+
+variable "bootstrap_enabled" {
+  description = "Append the declarative rollout tail to startup-script. False keeps the VM infra-only (k3s + /data) and writes a skipped status. Flip only when the archive (var.bootstrap_asset_sha + var.bootstrap_archive_sha256) and image digest are ready."
+  type        = bool
+  default     = false
+}
+
+variable "bootstrap_asset_sha" {
+  description = "Pinned ruralneighbour-rs deploy-assets commit (40 hex). Used for the archive object name and the on-VM checkout stamp only; never a secret."
+  type        = string
+  default     = "90d61f6809e3a3dcfc154bdc3cbf83e9efb944b1"
+}
+
+variable "bootstrap_archive_sha256" {
+  description = "SHA-256 (64 hex) of the gzip archive at gs://<bootstrap_bucket>/assets-<bootstrap_asset_sha>.tar.gz. Must be computed by the uploader and pinned via -var at apply time; mismatch aborts before extraction."
+  type        = string
+  default     = ""
+}
+
+variable "bootstrap_image_sha" {
+  description = "Pinned ruralneighbour-rs image code SHA (40 hex, must be ancestor of bootstrap_asset_sha). Recorded in run status only."
+  type        = string
+  default     = "e334720352ec1702ebb803f73e945c14ffbbd4c5"
+}
+
+variable "bootstrap_image_digest" {
+  description = "Immutable GHCR image digest sha256:<64hex> built by Jenkins rs-build-and-push for bootstrap_image_sha. Passed as deploy-prod.sh arg 1; never a floating tag."
+  type        = string
+  default     = "sha256:afea5d159a3345f9a332e66f5ec57765e2453f1dba44f9b64e5bf5ede4b5398c"
+}
