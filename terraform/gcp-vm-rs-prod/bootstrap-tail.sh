@@ -11,12 +11,9 @@
 # pinned archive, verifies its SHA-256, extracts ONLY the wrapper
 # to a fixed path, then delegates with RS_PROD_* env. To avoid a
 # second download in the wrapper run, the tail passes the already
-# verified local archive via RS_PROD_LOCAL_ARCHIVE (additive,
-# wrapper-coordinated): when set to an existing file whose SHA-256
-# matches RS_PROD_ARCHIVE_SHA256, the wrapper skips fetch/verify
-# and goes straight to extract. If a final wrapper build lacks
-# that env, it re-downloads the same object (idempotent, still
-# SHA-verified) — never a different asset. All image import,
+# verified local archive via RS_PROD_LOCAL_ARCHIVE (wrapper mode A
+# re-hashes it before extract and skips the second download; the
+# path alone is never trusted). All image import,
 # deploy, migration verify, digest checks, smoke, and status
 # upload live solely in the wrapper. This tail uploads nothing.
 # No secret value is stored here; the wrapper reads dedicated
@@ -29,6 +26,7 @@ BOOTSTRAP_IMAGE_DIGEST="__BOOTSTRAP_IMAGE_DIGEST__"
 BOOTSTRAP_ARCHIVE_SHA256="__BOOTSTRAP_ARCHIVE_SHA256__"
 BOOTSTRAP_PROJECT="__BOOTSTRAP_PROJECT__"
 BOOTSTRAP_IMAGE_ARCHIVE="__BOOTSTRAP_IMAGE_ARCHIVE__"
+BOOTSTRAP_IMAGE_ARCHIVE_SHA256="__BOOTSTRAP_IMAGE_ARCHIVE_SHA256__"
 WRAPPER_DIR="/opt/ruralneighbour-rs-bootstrap"
 WRAPPER_BIN="${WRAPPER_DIR}/deploy/dev/vm-first-rollout.sh"
 
@@ -92,6 +90,7 @@ else
               export RS_PROD_IMAGE_DIGEST="${BOOTSTRAP_IMAGE_DIGEST}"
               export RS_PROD_GCP_PROJECT="${BOOTSTRAP_PROJECT}"
               export RS_PROD_IMAGE_ARCHIVE="${BOOTSTRAP_IMAGE_ARCHIVE}"
+              export RS_PROD_IMAGE_ARCHIVE_SHA256="${BOOTSTRAP_IMAGE_ARCHIVE_SHA256}"
               export RS_PROD_LOCAL_ARCHIVE="${ARCHIVE}"
               boot_log "delegate" "running-vm-first-rollout"
               bash "${WRAPPER_BIN}" >>/var/log/rn-rs-prod-bootstrap.log 2>&1 \

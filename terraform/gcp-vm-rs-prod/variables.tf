@@ -117,9 +117,9 @@ variable "bootstrap_enabled" {
 }
 
 variable "bootstrap_asset_sha" {
-  description = "Pinned ruralneighbour-rs deploy-assets commit (40 hex). Must contain deploy/dev/vm-first-rollout.sh (Rust PR #4 wrapper). Used for the archive object name and on-VM marker only; never a secret. Pin the QA-approved final asset; the current default is provisional (PR #4 head)."
+  description = "REQUIRED pinned ruralneighbour-rs deploy-assets commit (40 hex), supplied explicitly at apply time. Must contain deploy/dev/vm-first-rollout.sh (Rust PR #4 wrapper). No default on purpose: the wrapper refuses empty/zero asset SHA (SELF-REFERENCE RULE), so an implicit default would be a trap. Used for the archive object name and on-VM marker only; never a secret."
   type        = string
-  default     = "25cf827af6edf0c8b3fe34343c74300dcab363ad"
+  default     = ""
 
   validation {
     condition     = can(regex("^[0-9a-f]{40}$", var.bootstrap_asset_sha)) && var.bootstrap_asset_sha != "0000000000000000000000000000000000000000"
@@ -172,7 +172,7 @@ variable "bootstrap_image_archive_object" {
 }
 
 variable "bootstrap_image_archive_sha256" {
-  description = "SHA-256 (64 hex) of the OCI image archive object. Required together with bootstrap_image_archive_object when offline-preloaded mode is enabled (both empty = pull-token mode); the exported value is recorded for audit and the wrapper must verify the file hash before ctr import (fail closed on empty/mismatch at enable time — see README precondition)."
+  description = "SHA-256 (64 hex) of the OCI image archive object. Required together with bootstrap_image_archive_object when offline-preloaded mode is enabled (both empty = pull-token mode). Exported to the wrapper as RS_PROD_IMAGE_ARCHIVE_SHA256 and verified before ctr import (fail closed on empty/zero/mismatch)."
   type        = string
   default     = ""
 
