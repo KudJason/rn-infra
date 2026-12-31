@@ -39,20 +39,23 @@ locals {
             replace(
               replace(
                 replace(
-                  file("${path.module}/bootstrap-tail.sh"),
-                  "__BOOTSTRAP_ENABLED__", var.bootstrap_enabled ? "true" : "false",
+                  replace(
+                    file("${path.module}/bootstrap-tail.sh"),
+                    "__BOOTSTRAP_ENABLED__", var.bootstrap_enabled ? "true" : "false",
+                  ),
+                  "__BOOTSTRAP_BUCKET__", var.bootstrap_bucket_name,
                 ),
-                "__BOOTSTRAP_BUCKET__", var.bootstrap_bucket_name,
+                "__BOOTSTRAP_ASSET_SHA__", var.bootstrap_asset_sha,
               ),
-              "__BOOTSTRAP_ASSET_SHA__", var.bootstrap_asset_sha,
+              "__BOOTSTRAP_IMAGE_SHA__", var.bootstrap_image_sha,
             ),
-            "__BOOTSTRAP_IMAGE_SHA__", var.bootstrap_image_sha,
+            "__BOOTSTRAP_IMAGE_DIGEST__", var.bootstrap_image_digest,
           ),
-          "__BOOTSTRAP_IMAGE_DIGEST__", var.bootstrap_image_digest,
+          "__BOOTSTRAP_ARCHIVE_SHA256__", var.bootstrap_archive_sha256,
         ),
-        "__BOOTSTRAP_ARCHIVE_SHA256__", var.bootstrap_archive_sha256,
+        "__BOOTSTRAP_PROJECT__", var.project_id,
       ),
-      "__BOOTSTRAP_PROJECT__", var.project_id,
+      "__BOOTSTRAP_IMAGE_ARCHIVE__", var.bootstrap_image_archive_object,
     ),
     "\n", "\n",
   )
@@ -134,4 +137,19 @@ resource "google_compute_instance" "rs_prod" {
   }
 
   tags = ["rn-rs-prod-web", "rn-rs-prod-iap-ssh", "rn-rs-prod-vm"]
+
+  lifecycle {
+    # Enable-time contract (QA B1/B2): a rollout boot must carry a real
+    # pinned asset + archive hash, and offline-preloaded mode must
+    # carry BOTH the OCI object and its file hash. An empty asset
+    # default or a half-pinned image pair can never reach the VM.
+    precondition {
+      condition     = !var.bootstrap_enabled || (var.bootstrap_asset_sha != "" && var.bootstrap_archive_sha256 != "" && var.bootstrap_archive_sha256 != "0000000000000000000000000000000000000000000000000000000000000000")
+      error_message = "bootstrap_enabled requires a non-empty real bootstrap_archive_sha256 for the QA-pinned asset (see bootstrap.tf bucket runbook)."
+    }
+    precondition {
+      condition     = (var.bootstrap_image_archive_object == "" && var.bootstrap_image_archive_sha256 == "") || (var.bootstrap_image_archive_object != "" && var.bootstrap_image_archive_sha256 != "" && var.bootstrap_image_archive_sha256 != "0000000000000000000000000000000000000000000000000000000000000000")
+      error_message = "Offline-preloaded mode requires bootstrap_image_archive_object AND bootstrap_image_archive_sha256 together (both empty = pull-token mode)."
+    }
+  }
 }

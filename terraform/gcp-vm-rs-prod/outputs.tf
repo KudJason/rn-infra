@@ -44,8 +44,13 @@ output "bootstrap_bucket" {
 }
 
 output "bootstrap_object" {
-  description = "Pinned archive object name (empty when bootstrap disabled: still named for upload reference)"
+  description = "Pinned archive object name for the PR #4 wrapper asset (assets-<sha>.tar.gz)"
   value       = "assets-${var.bootstrap_asset_sha}.tar.gz"
+}
+
+output "bootstrap_image_archive_object" {
+  description = "OCI image archive object for offline-preloaded mode (empty = GHCR pull-token mode)"
+  value       = var.bootstrap_image_archive_object
 }
 
 output "ssh_command" {

@@ -2,7 +2,7 @@
 
 Single production-like VM for the Rust backend (owner decision: "集群要搭建，但是只用1台服务器， 还是要有scale up的能力"). One GCE VM runs a single-node k3s cluster: control plane and workload share the same host. The six Rust units, PostgreSQL (PostGIS) and Redis run as pods on this node. **No second VM, no Cloud SQL, no load balancer** in this stack.
 
-This stack creates infrastructure. Application assets are owned by `ruralneighbour-rs` (overlay `prod` + `deploy-prod.sh`); rollout has two auditable paths: the Jenkins `rs-deploy-prod` SSH path (primary, once IAP/Jenkins credentials exist) and the **declarative bootstrap tail** in this stack (fallback when no login path exists): the instance startup-script downloads a pinned archive from the dedicated bootstrap bucket via the VM SA, verifies SHA-256, and runs `deploy-prod.sh` as root on boot. No interactive shell, no new IAM grant, no public ingress is involved.
+This stack creates infrastructure. Application assets are owned by `ruralneighbour-rs` (overlay `prod` + `deploy-prod.sh` + PR #4 `vm-first-rollout.sh` wrapper); rollout has two auditable paths: the Jenkins `rs-deploy-prod` SSH path (primary, once IAP/Jenkins credentials exist) and the **declarative bootstrap tail** in this stack (fallback when no login path exists): the instance startup-script tail downloads the pinned assets archive from the dedicated bootstrap bucket via the VM SA, verifies SHA-256, extracts only the wrapper, and delegates to `vm-first-rollout.sh` as root on boot. No interactive shell, no new IAM grant, no public ingress is involved.
 
 - VM: `rn-rs-prod-vm`, zone `us-central1-b`, `e2-medium` (2 vCPU / 4 GB), STANDARD (not spot), Debian 12 pinned `debian-12-bookworm-v20260310`, OS Login (`block-project-ssh-keys=TRUE`), shielded VM.
 - Disks: 50 GB `pd-balanced` boot disk; separate 50 GB `pd-balanced` data disk (`prevent_destroy`) mounted at `/data` by the startup script. The disk is formatted only when it has no filesystem.
@@ -55,7 +55,10 @@ printf '%s' "$GEMINI_TEST_KEY" | gcloud secrets versions add rs-prod-gemini-api-
 printf '%s' "$STRIPE_WEBHOOK_TEST" | gcloud secrets versions add rs-prod-stripe-webhook-secret --data-file=- --project=rural-neighbor-1
 ```
 
-GHCR pull contract (overlay owner): the normal path is Jenkins `rs-deploy-prod` exchanging `github-gh-token` on the agent for a ~5-minute `repository:kudjason/rn-rs:pull` token and creating `ghcr-secret` server-side; the PAT itself never reaches the VM. For the startup-script fallback there is no SSH stdin, so one of these must be ready before `bootstrap_enabled=true`: (a) a dedicated Secret Manager key `rs-prod-ghcr-pull` holding a pull-only token (VM SA accessor; never in metadata/state/logs), read by a bootstrap pre-step that creates `ghcr-secret` before `deploy-prod.sh`; or (b) the legacy `ghcr-ghcrio` recreated (read-only `read:packages`) plus `terraform apply -var grant_ghcr_pull=true`. Until then `deploy-prod.sh` fails closed at the pull-secret step. Never reuse a write-scoped PAT. The bootstrap tail itself stores no credential.
+Image source for the startup path (PR #4 wrapper, two mutually exclusive modes — no long-lived GHCR pull credential exists project-wide today, and none is faked):
+- **Offline-preloaded (default first-rollout)**: Jenkins exports the exact #32 image as an OCI archive to `gs://<bootstrap-bucket>/<bootstrap_image_archive_object>`; the wrapper downloads it (VM SA), `k3s ctr images import --all-platforms`, proves the imported digest equals the pinned digest, then runs `deploy-prod.sh` with `RS_PROD_IMAGE_PRELOADED=1` (`imagePullSecrets: null`, `IfNotPresent`, digest asserted in containerd). Node-local only — a reschedule to an unpreloaded node will `ImagePullBackOff` (documented, not hidden).
+- **GHCR pull-token**: the wrapper consumes lead-delivered `RS_PROD_PULL_TOKEN_FILE` to build `ghcr-secret`, or keeps an existing dockerconfigjson secret; otherwise fails closed. The Jenkins short-lived token path requires SSH stdin and does not apply here; `ghcr-ghcrio` remains absent (404) and must not be redeclared by this stack.
+The bootstrap tail stores no credential in metadata/state/logs either way.
 
 Then verify:
 
@@ -68,29 +71,40 @@ gcloud compute ssh rn-rs-prod-vm --zone=us-central1-b --project=rural-neighbor-1
 
 Pinned inputs (variables, defaults shown for the current rollout):
 
-- `bootstrap_asset_sha` = ruralneighbour-rs deploy-assets commit (contains `deploy/`, `crates/*/migrations/`)
-- `bootstrap_image_sha` / `bootstrap_image_digest` = image code SHA + immutable GHCR digest from `rs-build-and-push` (must be ancestor of asset SHA)
-- `bootstrap_archive_sha256` = SHA-256 of `assets-<asset_sha>.tar.gz` (required when enabled; computed by uploader, pinned at apply)
-- `bootstrap_enabled` = false until archive + digest + GHCR credential are ready
+- `bootstrap_asset_sha` = ruralneighbour-rs deploy-assets commit **containing PR #4 `deploy/dev/vm-first-rollout.sh`** (default is the provisional PR #4 head; re-pin the QA-approved final asset before enable)
+- `bootstrap_image_sha` / `bootstrap_image_digest` = image code SHA + immutable GHCR digest from `rs-build-and-push` #32 (must be ancestor of asset SHA)
+- `bootstrap_archive_sha256` = SHA-256 of `assets-<asset_sha>.tar.gz` (required when enabled; computed by uploader, pinned at apply; all-zero refused by validation)
+- `bootstrap_image_archive_object` = OCI archive object in the bootstrap bucket (empty = GHCR pull-token mode; non-empty = offline-preloaded)
+- `bootstrap_image_archive_sha256` = reserved archive-file hash pin (wrapper currently proves the imported manifest digest; stays empty until wrapper accepts it)
+- `bootstrap_enabled` = false until both archives + final asset SHA are ready
 
-Build + upload the archive (overlay owner; deterministic listing, no `.git`):
+Build + upload both objects (overlay/Jenkins owners):
 
 ```bash
-SHA=90d61f6809e3a3dcfc154bdc3cbf83e9efb944b1
-git -C ruralneighbour-rs archive "$SHA" deploy crates | gzip -9 > /tmp/assets-$SHA.tar.gz
-sha256sum /tmp/assets-$SHA.tar.gz
+# 1) assets archive — include ci/ so Jenkinsfile.deploy-prod travels too
+SHA=<QA-approved-final-asset-sha>
+git -C ruralneighbour-rs archive --format=tar.gz -o /tmp/assets-$SHA.tar.gz "$SHA" -- deploy ci crates
+sha256sum /tmp/assets-$SHA.tar.gz   # pin as bootstrap_archive_sha256
 gcloud storage cp /tmp/assets-$SHA.tar.gz gs://rn-rs-prod-bootstrap-rural-neighbor-1/assets-$SHA.tar.gz --project=rural-neighbor-1
+
+# 2) OCI image archive — exact Jenkins #32 digest, exported by Jenkins
+#    (owner: rs-build-and-push / rs-prod-overlay; object name pinned as
+#     bootstrap_image_archive_object, e.g. images/rn-rs-<imagesha>-<digest12>.tar)
+#    Verify after ctr import on-VM that the index digest equals the pin.
 ```
 
-Then pin the digest and enable (review the plan: bucket+grant add, instance metadata update only — no replacement):
+Disk budget (boot 50GB + data 50GB): assets archive ~1MB, extracted tree ~5MB; OCI archive is the unknown — Jenkins must report its size before enable (typical Rust image compressed order 100–300MB, extracted in containerd similar). Boot disk also holds k3s images/OS; keep ≥10GB free for `ctr import` staging (`/tmp/rn-image.tar` + unpack). Do not enable if the OCI object is un-sized.
+
+Then pin and enable (review the plan: metadata update only — no replacement):
 
 ```bash
-terraform apply -var bootstrap_enabled=true -var bootstrap_archive_sha256=<64hex-from-above>
+terraform apply -var bootstrap_enabled=true -var bootstrap_asset_sha=<final> \
+  -var bootstrap_archive_sha256=<64hex> -var bootstrap_image_archive_object=<oci-object>
 # metadata change takes effect on next boot; restart only this VM:
 gcloud compute instances reset rn-rs-prod-vm --zone=us-central1-b --project=rural-neighbor-1
 ```
 
-On-VM behaviour (idempotent): hostname guard (`rn-rs-prod-vm` only) → download via VM SA (metadata token, `gcloud` if present) → SHA-256 verify → extract to `/opt/ruralneighbour-rs-bootstrap` → wait for k3s API → `REPO_ROOT=<extract> VM_IP=<external> bash deploy/dev/deploy-prod.sh <digest>` → stamp `/data/.rn-rs-prod-bootstrap-stamp` (asset+image+digest). Matching stamp on later boots = no-op. Non-sensitive phase lines go to the serial console (`BOOTSTRAP_STATUS …`) and `/var/log/rn-rs-prod-bootstrap.log`; a 50-line tail is best-effort uploaded to `status/<asset-sha>.txt` in the same bucket. No secret value is ever printed, stored in metadata/state, or included in status. Rollback: revert `bootstrap_enabled`/SHAs in TF, re-apply, reboot this VM only; app-level rollback follows the overlay gateway order (previous ingress first).
+On-VM behaviour: tail hostname guard (`rn-rs-prod-vm` only) → `gcloud storage cp` via VM SA (base installs `google-cloud-cli`; wrapper adds a secrets-only shim only if absent) → SHA-256 verify → extract **only** `deploy/dev/vm-first-rollout.sh` (header check for `RS_PROD_IMAGE_ARCHIVE`) → export `RS_PROD_*` → delegate. The wrapper then owns: self-download (metadata token, same bucket/object), extract to `/opt/ruralneighbour-rs`, `k3s ctr` import + digest proof (offline) **or** pull-token consume, `deploy-prod.sh <digest>` (incl. internal smoke), `run-migrations.sh --verify-only`, six-unit digest equality, marker `/var/lib/rs-prod-rollout.done`. Acceptance beyond wrapper-internal checks (six deployments Ready at actual imageID, per-unit `/ready`+`/health`, claim Job if applicable) is recorded via the wrapper status JSON + serial `RS_PROD_ROLLOUT` lines — deploy exit 0 alone is never success. Status uploaded is the wrapper whitelist JSON only (`status/<asset-sha>.json`: result/phase/detail/SHAs/digest/namespace/host/unit_digests); **no log tail is uploaded by either layer**. The wrapper marker is boot-disk local: a disk replacement re-runs rollout (idempotent deploy), a matching marker skips re-deploy but the tail still delegates (wrapper decides). Rollback: revert vars in TF, re-apply, reboot this VM only; app-level rollback follows the overlay gateway order (previous ingress first).
 
 Destroy (the data disk has `prevent_destroy`; remove that block first if you really mean to delete the Postgres data):
 

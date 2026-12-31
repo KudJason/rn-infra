@@ -117,25 +117,67 @@ variable "bootstrap_enabled" {
 }
 
 variable "bootstrap_asset_sha" {
-  description = "Pinned ruralneighbour-rs deploy-assets commit (40 hex). Used for the archive object name and the on-VM checkout stamp only; never a secret."
+  description = "Pinned ruralneighbour-rs deploy-assets commit (40 hex). Must contain deploy/dev/vm-first-rollout.sh (Rust PR #4 wrapper). Used for the archive object name and on-VM marker only; never a secret. Pin the QA-approved final asset; the current default is provisional (PR #4 head)."
   type        = string
-  default     = "90d61f6809e3a3dcfc154bdc3cbf83e9efb944b1"
+  default     = "25cf827af6edf0c8b3fe34343c74300dcab363ad"
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{40}$", var.bootstrap_asset_sha)) && var.bootstrap_asset_sha != "0000000000000000000000000000000000000000"
+    error_message = "bootstrap_asset_sha must be a real 40-hex commit SHA (all-zero placeholder refused; it would match the on-VM stamp forever)."
+  }
 }
 
 variable "bootstrap_archive_sha256" {
   description = "SHA-256 (64 hex) of the gzip archive at gs://<bootstrap_bucket>/assets-<bootstrap_asset_sha>.tar.gz. Must be computed by the uploader and pinned via -var at apply time; mismatch aborts before extraction."
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.bootstrap_archive_sha256 == "" || (can(regex("^[0-9a-f]{64}$", var.bootstrap_archive_sha256)) && var.bootstrap_archive_sha256 != "0000000000000000000000000000000000000000000000000000000000000000")
+    error_message = "bootstrap_archive_sha256 must be empty (disabled) or a real 64-hex SHA-256 (all-zero placeholder refused)."
+  }
 }
 
 variable "bootstrap_image_sha" {
   description = "Pinned ruralneighbour-rs image code SHA (40 hex, must be ancestor of bootstrap_asset_sha). Recorded in run status only."
   type        = string
   default     = "e334720352ec1702ebb803f73e945c14ffbbd4c5"
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{40}$", var.bootstrap_image_sha)) && var.bootstrap_image_sha != "0000000000000000000000000000000000000000000000000000000000000000"
+    error_message = "bootstrap_image_sha must be a real 40-hex commit SHA (all-zero placeholder refused)."
+  }
 }
 
 variable "bootstrap_image_digest" {
   description = "Immutable GHCR image digest sha256:<64hex> built by Jenkins rs-build-and-push for bootstrap_image_sha. Passed as deploy-prod.sh arg 1; never a floating tag."
   type        = string
   default     = "sha256:afea5d159a3345f9a332e66f5ec57765e2453f1dba44f9b64e5bf5ede4b5398c"
+
+  validation {
+    condition     = can(regex("^sha256:[0-9a-f]{64}$", var.bootstrap_image_digest)) && var.bootstrap_image_digest != "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    error_message = "bootstrap_image_digest must be sha256:<64hex> (all-zero placeholder refused)."
+  }
+}
+
+variable "bootstrap_image_archive_object" {
+  description = "Object name in the bootstrap bucket for the exact OCI image archive (Jenkins export of the pinned digest). Non-empty selects wrapper offline-preloaded mode (RS_PROD_IMAGE_ARCHIVE); empty selects GHCR pull-token mode. Never a secret."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.bootstrap_image_archive_object == "" || can(regex("^[A-Za-z0-9._/-]+\\.tar$", var.bootstrap_image_archive_object))
+    error_message = "bootstrap_image_archive_object must be empty or a plain object path ending in .tar."
+  }
+}
+
+variable "bootstrap_image_archive_sha256" {
+  description = "SHA-256 (64 hex) of the OCI image archive object. Required together with bootstrap_image_archive_object when offline-preloaded mode is enabled (both empty = pull-token mode); the exported value is recorded for audit and the wrapper must verify the file hash before ctr import (fail closed on empty/mismatch at enable time — see README precondition)."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.bootstrap_image_archive_sha256 == "" || (can(regex("^[0-9a-f]{64}$", var.bootstrap_image_archive_sha256)) && var.bootstrap_image_archive_sha256 != "0000000000000000000000000000000000000000000000000000000000000000")
+    error_message = "bootstrap_image_archive_sha256 must be empty or a real 64-hex SHA-256 (all-zero placeholder refused)."
+  }
 }
