@@ -171,6 +171,12 @@ variable "bootstrap_image_archive_object" {
   }
 }
 
+variable "backup_after_health" {
+  description = "Opt-in one-shot post-health PostgreSQL backup: exports RS_PROD_BACKUP_AFTER_HEALTH=1 to the wrapper, which (only after all six health probes pass) runs db-backup.sh --actual to the dedicated backups bucket. Default false. Never restores; never resets the VM."
+  type        = bool
+  default     = false
+}
+
 variable "bootstrap_image_archive_sha256" {
   description = "SHA-256 (64 hex) of the OCI image archive object. Required together with bootstrap_image_archive_object when offline-preloaded mode is enabled (both empty = pull-token mode). Exported to the wrapper as RS_PROD_IMAGE_ARCHIVE_SHA256 and verified before ctr import (fail closed on empty/zero/mismatch)."
   type        = string

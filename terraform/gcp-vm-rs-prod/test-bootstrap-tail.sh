@@ -55,7 +55,8 @@ fi
 # 5. Delegation still exports the wrapper contract.
 for kv in RS_PROD_BOOTSTRAP_BUCKET RS_PROD_ASSET_SHA RS_PROD_ARCHIVE_SHA256 \
           RS_PROD_IMAGE_SHA RS_PROD_IMAGE_DIGEST RS_PROD_IMAGE_ARCHIVE \
-          RS_PROD_IMAGE_ARCHIVE_SHA256 RS_PROD_LOCAL_ARCHIVE; do
+          RS_PROD_IMAGE_ARCHIVE_SHA256 RS_PROD_BACKUP_AFTER_HEALTH \
+          RS_PROD_LOCAL_ARCHIVE; do
   grep -q "export ${kv}=" "${TAIL}" \
     && report "export-${kv}" 0 || report "export-${kv}" 1
 done

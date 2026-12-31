@@ -60,6 +60,7 @@ locals {
       ),
       "__BOOTSTRAP_IMAGE_ARCHIVE_SHA256__", var.bootstrap_image_archive_sha256,
     ),
+    "__BOOTSTRAP_BACKUP_AFTER_HEALTH__", var.backup_after_health ? "1" : "0",
     "\n", "\n",
   )
 

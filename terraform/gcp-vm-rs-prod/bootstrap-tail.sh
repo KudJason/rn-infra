@@ -28,6 +28,7 @@ BOOTSTRAP_ARCHIVE_SHA256="__BOOTSTRAP_ARCHIVE_SHA256__"
 BOOTSTRAP_PROJECT="__BOOTSTRAP_PROJECT__"
 BOOTSTRAP_IMAGE_ARCHIVE="__BOOTSTRAP_IMAGE_ARCHIVE__"
 BOOTSTRAP_IMAGE_ARCHIVE_SHA256="__BOOTSTRAP_IMAGE_ARCHIVE_SHA256__"
+BOOTSTRAP_BACKUP_AFTER_HEALTH="__BOOTSTRAP_BACKUP_AFTER_HEALTH__"
 WRAPPER_DIR="/opt/ruralneighbour-rs-bootstrap"
 WRAPPER_BIN="${WRAPPER_DIR}/deploy/dev/vm-first-rollout.sh"
 
@@ -96,6 +97,7 @@ else
               export RS_PROD_GCP_PROJECT="${BOOTSTRAP_PROJECT}"
               export RS_PROD_IMAGE_ARCHIVE="${BOOTSTRAP_IMAGE_ARCHIVE}"
               export RS_PROD_IMAGE_ARCHIVE_SHA256="${BOOTSTRAP_IMAGE_ARCHIVE_SHA256}"
+              export RS_PROD_BACKUP_AFTER_HEALTH="${BOOTSTRAP_BACKUP_AFTER_HEALTH}"
               export RS_PROD_LOCAL_ARCHIVE="${ARCHIVE}"
               boot_log "delegate" "running-vm-first-rollout"
               bash "${WRAPPER_BIN}" >>/var/log/rn-rs-prod-bootstrap.log 2>&1 \
