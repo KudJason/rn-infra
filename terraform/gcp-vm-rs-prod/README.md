@@ -44,7 +44,20 @@ Review the plan: it must be add-only (0 to change, 0 to destroy). Then:
 terraform apply /tmp/rn-rs-prod.tfplan
 ```
 
-Create the dedicated test-value secrets (values never committed; Stripe must be `sk_test_*`), then verify:
+Add test values to the TF-created secrets (values never committed; Stripe must be `sk_test_*`; deploy refuses live/REDACTED/empty):
+
+```bash
+# required by deploy-prod.sh (ruralneighbour-rs PR #2)
+printf '%s' "$STRIPE_TEST_KEY" | gcloud secrets versions add rs-prod-stripe-secret-key --data-file=- --project=rural-neighbor-1
+printf '%s' "$PLACES_TEST_KEY" | gcloud secrets versions add rs-prod-google-places-api-key --data-file=- --project=rural-neighbor-1
+# optional (dedicated when present, else generated/fallback):
+printf '%s' "$GEMINI_TEST_KEY" | gcloud secrets versions add rs-prod-gemini-api-key --data-file=- --project=rural-neighbor-1
+printf '%s' "$STRIPE_WEBHOOK_TEST" | gcloud secrets versions add rs-prod-stripe-webhook-secret --data-file=- --project=rural-neighbor-1
+```
+
+GHCR pull blocker: `ghcr-ghcrio` (JSON `GHCR_USERNAME`/`GHCR_TOKEN`, read-only `read:packages`) does **not** exist in Secret Manager today (hybrid stack declares it in code but it is absent from live state). Recreate it via the hybrid runbook, then `terraform apply -var grant_ghcr_pull=true` (add-only) so `rn-rs-prod-vm-sa` can bootstrap `ghcr-secret`. Until then `deploy-prod.sh` fails closed at the pull-secret step. Never reuse a write-scoped PAT.
+
+Then verify:
 
 ```bash
 gcloud compute instances describe rn-rs-prod-vm --zone=us-central1-b --project=rural-neighbor-1
