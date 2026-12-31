@@ -26,15 +26,16 @@ resource "google_compute_subnetwork" "rs_prod" {
   description   = "us-central1 subnet for rn-rs-prod-vm"
 }
 
-# Implied deny-all at priority 65535 is the implicit backstop; the rules
-# below are the explicit allows. An explicit lowest-priority deny for
-# this VM's tags is kept as belt-and-braces (mirrors the documented
-# ephemeral build stack pattern) and documents intent in the console.
+# Priority order (lower wins): IAP SSH 900 < deny-all 950 < web 1000
+# is WRONG if deny sits between the two allows (web would be denied).
+# Correct order: both allows (900 SSH, 910 web) beat the deny (950),
+# which beats the implied deny (65535). Web was 1000 in the first
+# apply and Cloudflare ingress was therefore dropped; fixed to 910.
 
 resource "google_compute_firewall" "allow_rs_prod_web" {
   name        = "rn-rs-prod-allow-web"
   network     = google_compute_network.rs_prod.id
-  priority    = 1000
+  priority    = 910
   description = "Rust prod-like VM: HTTP/HTTPS from Cloudflare edge only"
 
   allow {
@@ -61,10 +62,9 @@ resource "google_compute_firewall" "allow_rs_prod_iap_ssh" {
   target_tags   = ["rn-rs-prod-iap-ssh"]
 }
 
-# Explicit deny-all for this VM's tags at 950: the IAP allow (900) wins
-# for :22 from the IAP range; every other ingress (including any
-# broad default-network-style source) is dropped before the implied
-# deny. Defense in depth if the VPC is ever peered or rules drift.
+# Explicit deny-all for this VM's tags at 950: both allows (SSH 900,
+# web 910) win first; every other ingress is dropped before the
+# implied deny. Defense in depth if the VPC is ever peered or rules drift.
 resource "google_compute_firewall" "deny_all_rs_prod_ingress" {
   name        = "rn-rs-prod-deny-all"
   network     = google_compute_network.rs_prod.id
@@ -79,25 +79,9 @@ resource "google_compute_firewall" "deny_all_rs_prod_ingress" {
   target_tags   = ["rn-rs-prod-web", "rn-rs-prod-iap-ssh", "rn-rs-prod-vm"]
 }
 
-# Cloud NAT for egress (apt, get.k3s.io, GHCR, Stripe/Google APIs).
-# AUTO_ONLY allocates an ephemeral NAT IP; no static NAT IP is held.
-# The VM also has a static external IP for ingress, so NAT here only
-# covers future worker VMs without external IPs (scale-up path).
-resource "google_compute_router" "rs_prod" {
-  name    = "rn-rs-prod-router"
-  network = google_compute_network.rs_prod.id
-  region  = var.region
-}
-
-resource "google_compute_router_nat" "rs_prod" {
-  name                               = "rn-rs-prod-nat"
-  router                             = google_compute_router.rs_prod.name
-  region                             = var.region
-  nat_ip_allocate_option             = "AUTO_ONLY"
-  source_subnetwork_ip_ranges_to_nat = "ALL_SUBNETWORKS_ALL_IP_RANGES"
-
-  log_config {
-    enable = true
-    filter = "ERRORS_ONLY"
-  }
-}
+# No Cloud NAT in this stack. The single VM already has a static
+# external IP (access_config nat_ip), which provides both ingress
+# and egress for apt/get.k3s.io/GHCR/API calls — NAT would be pure
+# redundant cost (~$0.044/hr region fee + per-GB) for zero benefit.
+# If a future worker VM joins without an external IP (scale-up),
+# add router+NAT then, scoped to that subnet only.
