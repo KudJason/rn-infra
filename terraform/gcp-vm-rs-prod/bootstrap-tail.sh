@@ -1,23 +1,24 @@
 
 # --- Declarative bootstrap tail (appended when bootstrap_enabled) ---
-# Thin launcher only: this tail does NOT download the assets
-# archive, call deploy-prod.sh, or implement rollout logic. The
-# PR #4 wrapper (deploy/dev/vm-first-rollout.sh inside the pinned
-# assets archive) owns self-download. The chicken-and-egg problem:
-# the wrapper lives inside the archive, so the tail must obtain
-# exactly that pinned script first. It downloads ONLY the named
-# object deploy/dev/vm-first-rollout.sh's parent archive member is
-# not addressable in GCS, so the tail instead downloads the whole
-# pinned archive, verifies its SHA-256, extracts ONLY the wrapper
-# to a fixed path, then delegates with RS_PROD_* env. To avoid a
-# second download in the wrapper run, the tail passes the already
-# verified local archive via RS_PROD_LOCAL_ARCHIVE (wrapper mode A
-# re-hashes it before extract and skips the second download; the
-# path alone is never trusted). All image import,
-# deploy, migration verify, digest checks, smoke, and status
-# upload live solely in the wrapper. This tail uploads nothing.
-# No secret value is stored here; the wrapper reads dedicated
-# rs-prod-* keys via the VM SA (ADC / gcloud shim fallback).
+# Thin launcher only: this tail does NOT call deploy-prod.sh or
+# implement rollout logic. The PR #4 wrapper (deploy/dev/vm-first-
+# rollout.sh inside the pinned assets archive) owns rollout. The
+# chicken-and-egg problem: the wrapper lives inside the archive,
+# so the tail must obtain exactly that pinned script first. The
+# tail downloads the whole pinned archive, verifies its SHA-256,
+# extracts ONLY the wrapper to a fixed path, then delegates with
+# RS_PROD_* env. To avoid a second download, the tail passes the
+# already verified local archive via RS_PROD_LOCAL_ARCHIVE
+# (wrapper mode A re-hashes it before extract and skips the
+# second download; the path alone is never trusted). CRITICAL:
+# the launcher file MUST live at a mktemp path distinct from the
+# wrapper's canonical /tmp/assets-<sha>.tar.gz — the same path
+# makes the wrapper cp the file onto itself and fail closed
+# (regression covered by test-bootstrap-tail.sh). All image
+# import, deploy, migration verify, digest checks, smoke, and
+# status upload live solely in the wrapper. This tail uploads
+# nothing. No secret value is stored here; the wrapper reads
+# dedicated rs-prod-* keys via the VM SA (ADC / gcloud shim).
 BOOTSTRAP_ENABLED="__BOOTSTRAP_ENABLED__"
 BOOTSTRAP_BUCKET="__BOOTSTRAP_BUCKET__"
 BOOTSTRAP_ASSET_SHA="__BOOTSTRAP_ASSET_SHA__"
@@ -52,7 +53,11 @@ else
         echo "BOOTSTRAP_TAIL_FATAL hostname mismatch; refusing" >&2
       else
         set +e
-        ARCHIVE="/tmp/assets-${BOOTSTRAP_ASSET_SHA}.tar.gz"
+        # Launcher archive at a private mktemp path — never the
+        # wrapper's canonical /tmp/assets-<sha>.tar.gz (same-file
+        # cp would fail). Trap-cleaned on every exit path below.
+        ARCHIVE="$(mktemp /tmp/rn-rs-prod-launcher-assets.XXXXXX.tar.gz)"
+        trap 'rm -f "${ARCHIVE:-}"' EXIT
         mkdir -p "${WRAPPER_DIR}"
         if ! command -v gcloud >/dev/null 2>&1; then
           boot_log "fetch" "gcloud-missing-base-install-expected"
