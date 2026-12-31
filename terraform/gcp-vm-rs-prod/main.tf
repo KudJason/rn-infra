@@ -1,0 +1,99 @@
+data "google_compute_image" "debian" {
+  name    = var.boot_image
+  project = "debian-cloud"
+}
+
+# The project's APIs are already enabled and shared with staging and prod, so
+# this stack does not manage them: destroying it must never disable one.
+
+resource "google_compute_address" "rs_prod_ip" {
+  name   = "rn-rs-prod-ip"
+  region = var.region
+}
+
+resource "google_compute_disk" "data" {
+  name = "rn-rs-prod-data"
+  type = "pd-balanced"
+  zone = var.zone
+  size = var.data_disk_size_gb
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+locals {
+  # Plain replace (not templatefile) so shell ${...} expansions in the
+  # script are left untouched; only the version placeholder is substituted.
+  startup_script = replace(file("${path.module}/startup-script.sh"), "__K3S_VERSION__", var.k3s_version)
+}
+
+# Single-node k3s: control plane and workload share this one VM.
+# Scale-up paths (documented in README, not built now):
+#   1. Vertical: stop -> change machine_type (e2-medium -> e2-standard-2)
+#      -> start. Disks and static IP are untouched.
+#   2. Horizontal: add a k3s agent VM in this VPC joining via K3S_URL;
+#      stateless units reschedule, Postgres stays on this node.
+#   3. Replicas: raise deployment replicas for stateless units.
+resource "google_compute_instance" "rs_prod" {
+  name         = "rn-rs-prod-vm"
+  machine_type = var.machine_type
+  zone         = var.zone
+
+  # Required for the vertical scale-up path (machine_type change on
+  # a running instance needs a stop).
+  allow_stopping_for_update = true
+
+  labels = {
+    env   = "rs-prod"
+    owner = "jason"
+  }
+
+  boot_disk {
+    initialize_params {
+      image = data.google_compute_image.debian.self_link
+      size  = var.boot_disk_size_gb
+      type  = "pd-balanced"
+    }
+  }
+
+  attached_disk {
+    source      = google_compute_disk.data.id
+    device_name = "rn-rs-prod-data" # startup-script.sh finds the disk by this name
+  }
+
+  network_interface {
+    network    = google_compute_network.rs_prod.id
+    subnetwork = google_compute_subnetwork.rs_prod.id
+    access_config {
+      nat_ip = google_compute_address.rs_prod_ip.address
+    }
+  }
+
+  metadata = {
+    startup-script         = local.startup_script
+    enable-oslogin         = var.enable_oslogin ? "TRUE" : "FALSE"
+    block-project-ssh-keys = "TRUE"
+  }
+
+  service_account {
+    email = google_service_account.rs_prod_vm_sa.email
+    scopes = [
+      "https://www.googleapis.com/auth/cloud-platform"
+    ]
+  }
+
+  scheduling {
+    provisioning_model  = "STANDARD"
+    automatic_restart   = true
+    on_host_maintenance = "MIGRATE"
+  }
+
+  shielded_instance_config {
+    enable_secure_boot          = true
+    enable_vtpm                 = true
+    enable_integrity_monitoring = true
+  }
+
+  tags = ["rn-rs-prod-web", "rn-rs-prod-iap-ssh", "rn-rs-prod-vm"]
+}
