@@ -61,5 +61,18 @@ for kv in RS_PROD_BOOTSTRAP_BUCKET RS_PROD_ASSET_SHA RS_PROD_ARCHIVE_SHA256 \
     && report "export-${kv}" 0 || report "export-${kv}" 1
 done
 
+# Origin TLS fetch block (pinned tarball -> root-only dir -> wrapper env)
+grep -q 'RS_PROD_ORIGIN_TLS_DIR="/etc/rn-rs/origin-tls"' "${TAIL}" \
+  && grep -q 'BOOTSTRAP_ORIGIN_TLS_OBJECT' "${TAIL}" \
+  && grep -q 'sha256sum "${TLS_TARBALL}"' "${TAIL}" \
+  && grep -q 'chmod 0600 /etc/rn-rs/origin-tls/tls.key' "${TAIL}" \
+  && report "behavior-origin-tls-fetch-block" 0 || report "behavior-origin-tls-fetch-block" 1
+# main.tf substitutes both new placeholders exactly once each in the
+# rendered-active chain (object in chain, sha256 in second pass).
+MAIN_TF="${HERE}/main.tf"
+[ "$(grep -c '__BOOTSTRAP_ORIGIN_TLS_OBJECT__' "${MAIN_TF}")" = "1" ] \
+  && [ "$(grep -c '__BOOTSTRAP_ORIGIN_TLS_SHA256__' "${MAIN_TF}")" = "1" ] \
+  && report "main-tf-tls-placeholders" 0 || report "main-tf-tls-placeholders" 1
+
 echo "== summary: ${pass} passed, ${fail} failed =="
 [ "${fail}" = "0" ]

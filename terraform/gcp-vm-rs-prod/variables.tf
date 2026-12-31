@@ -177,6 +177,28 @@ variable "backup_after_health" {
   default     = false
 }
 
+variable "bootstrap_origin_tls_object" {
+  description = "FLAT object name (no '/') in the bootstrap bucket holding the tar.gz CF Origin CA pair (tls.crt+tls.key) for api-rs.ruralneighbor.com. Empty = no origin TLS install (k3s default cert only; Cloudflare Full would 525). The tarball key material lives only in the private bucket + VM /etc/rn-rs/origin-tls (mode 600); never in git/state/logs."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.bootstrap_origin_tls_object == "" || can(regex("^[A-Za-z0-9._-]+[.]tar[.]gz$", var.bootstrap_origin_tls_object))
+    error_message = "bootstrap_origin_tls_object must be empty or a flat object name ending in .tar.gz (no '/')."
+  }
+}
+
+variable "bootstrap_origin_tls_sha256" {
+  description = "SHA-256 (64 hex) of the origin TLS tarball object. Required together with bootstrap_origin_tls_object; verified by the bootstrap tail before extraction (fail closed). Never a secret."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.bootstrap_origin_tls_object == "" || (can(regex("^[0-9a-f]{64}$", var.bootstrap_origin_tls_sha256)) && var.bootstrap_origin_tls_sha256 != "0000000000000000000000000000000000000000000000000000000000000000")
+    error_message = "bootstrap_origin_tls_sha256 (real 64-hex) is required when bootstrap_origin_tls_object is set."
+  }
+}
+
 variable "bootstrap_image_archive_sha256" {
   description = "SHA-256 (64 hex) of the OCI image archive object. Required together with bootstrap_image_archive_object when offline-preloaded mode is enabled (both empty = pull-token mode). Exported to the wrapper as RS_PROD_IMAGE_ARCHIVE_SHA256 and verified before ctr import (fail closed on empty/zero/mismatch)."
   type        = string

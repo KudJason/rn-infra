@@ -63,10 +63,17 @@ locals {
       ),
       "__BOOTSTRAP_BACKUP_AFTER_HEALTH__", var.backup_after_health ? "1" : "0",
     ),
-    "\n", "\n",
+    "__BOOTSTRAP_ORIGIN_TLS_OBJECT__", var.bootstrap_origin_tls_object,
+  )
+  # Second pass for the TLS sha256 so the nested chain above stays
+  # identical in shape to the PR6-tested form (nesting regression
+  # guard is test-bootstrap-tail.sh).
+  bootstrap_tail_tls = replace(
+    local.bootstrap_tail,
+    "__BOOTSTRAP_ORIGIN_TLS_SHA256__", var.bootstrap_origin_tls_sha256,
   )
 
-  startup_script = "${local.base_startup_script}\n${local.bootstrap_tail}"
+  startup_script = "${local.base_startup_script}\n${local.bootstrap_tail_tls}"
 }
 
 # Rollout metadata changes (startup-script) require a reboot to run.
