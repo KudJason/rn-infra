@@ -92,30 +92,18 @@ resource "google_storage_bucket_iam_member" "rs_prod_backups_vm_sa_admin" {
   member = "serviceAccount:${google_service_account.rs_prod_vm_sa.email}"
 }
 
-# Per-secret access: ONLY the dedicated rs-prod keys below.
-# Deliberately NOT granted:
+# Dedicated rs-prod secrets are owned by secrets.tf (created here so
+# apply never races a missing secret). This stack grants the VM SA
+# accessor on those TF-owned keys only. Deliberately NOT granted:
 #   - the shared/live keys (stripe-secret-key, gemini-api-key,
 #     google-places-api-key, cf-account-id, cf-email-sending-key,
 #     jwt-secret) — reusing a live key in a test environment would
 #     create real payment/email side effects;
 #   - mail sending key (cf-email-sending-key) — email must not send
-#     real mail from this environment (lead decision).
-# Operators must create the rs-prod-* secrets (test values only) and
-# add versions BEFORE the app deploy script reads them; without a
-# version the boot-time read fails closed. See README.
-locals {
-  rs_prod_secret_ids = toset([
-    "rs-prod-stripe-secret-key",
-    "rs-prod-gemini-api-key",
-    "rs-prod-google-places-api-key",
-    "rs-prod-cf-account-id",
-  ])
-}
-
-resource "google_secret_manager_secret_iam_member" "rs_prod_vm_secrets" {
-  for_each = local.rs_prod_secret_ids
-
-  secret_id = each.value
-  role      = "roles/secretmanager.secretAccessor"
-  member    = "serviceAccount:${google_service_account.rs_prod_vm_sa.email}"
-}
+#     real mail from this environment (lead decision). The notify
+#     unit treats a missing CF_EMAIL_SENDING_KEY as unconfigured
+#     (sender returns false), so boot is unaffected.
+# Secret VALUES are never in Terraform: versions are added out-of-band
+# by operators/deploy script (see secrets.tf). Without a version the
+# app read fails closed. The grants themselves live in secrets.tf
+# alongside the TF-owned secret resources (single owner, no drift).
