@@ -103,3 +103,87 @@ variable "manage_project_iam" {
   type        = bool
   default     = false
 }
+
+variable "bootstrap_bucket_name" {
+  description = "Dedicated GCS bucket for the pinned deploy-assets archive and non-sensitive run status. Must be globally unique and empty at plan time."
+  type        = string
+  default     = "rn-rs-prod-bootstrap-rural-neighbor-1"
+}
+
+variable "bootstrap_enabled" {
+  description = "Append the declarative rollout tail to startup-script. False keeps the VM infra-only (k3s + /data) and writes a skipped status. Flip only when the archive (var.bootstrap_asset_sha + var.bootstrap_archive_sha256) and image digest are ready."
+  type        = bool
+  default     = false
+}
+
+variable "bootstrap_asset_sha" {
+  description = "REQUIRED pinned ruralneighbour-rs deploy-assets commit (40 hex), supplied explicitly at apply time. Must contain deploy/dev/vm-first-rollout.sh (Rust PR #4 wrapper). No default on purpose: the wrapper refuses empty/zero asset SHA (SELF-REFERENCE RULE), so an implicit default would be a trap. Used for the archive object name and on-VM marker only; never a secret."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{40}$", var.bootstrap_asset_sha)) && var.bootstrap_asset_sha != "0000000000000000000000000000000000000000"
+    error_message = "bootstrap_asset_sha must be a real 40-hex commit SHA (all-zero placeholder refused; it would match the on-VM stamp forever)."
+  }
+}
+
+variable "bootstrap_archive_sha256" {
+  description = "SHA-256 (64 hex) of the gzip archive at gs://<bootstrap_bucket>/assets-<bootstrap_asset_sha>.tar.gz. Must be computed by the uploader and pinned via -var at apply time; mismatch aborts before extraction."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.bootstrap_archive_sha256 == "" || (can(regex("^[0-9a-f]{64}$", var.bootstrap_archive_sha256)) && var.bootstrap_archive_sha256 != "0000000000000000000000000000000000000000000000000000000000000000")
+    error_message = "bootstrap_archive_sha256 must be empty (disabled) or a real 64-hex SHA-256 (all-zero placeholder refused)."
+  }
+}
+
+variable "bootstrap_image_sha" {
+  description = "Pinned ruralneighbour-rs image code SHA (40 hex, must be ancestor of bootstrap_asset_sha). Recorded in run status only."
+  type        = string
+  default     = "e334720352ec1702ebb803f73e945c14ffbbd4c5"
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{40}$", var.bootstrap_image_sha)) && var.bootstrap_image_sha != "0000000000000000000000000000000000000000000000000000000000000000"
+    error_message = "bootstrap_image_sha must be a real 40-hex commit SHA (all-zero placeholder refused)."
+  }
+}
+
+variable "bootstrap_image_digest" {
+  description = "Immutable GHCR image digest sha256:<64hex> built by Jenkins rs-build-and-push for bootstrap_image_sha. Passed as deploy-prod.sh arg 1; never a floating tag."
+  type        = string
+  default     = "sha256:afea5d159a3345f9a332e66f5ec57765e2453f1dba44f9b64e5bf5ede4b5398c"
+
+  validation {
+    condition     = can(regex("^sha256:[0-9a-f]{64}$", var.bootstrap_image_digest)) && var.bootstrap_image_digest != "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    error_message = "bootstrap_image_digest must be sha256:<64hex> (all-zero placeholder refused)."
+  }
+}
+
+variable "bootstrap_image_archive_object" {
+  description = "FLAT object name (no '/') in the bootstrap bucket for the exact OCI image archive. Non-empty selects wrapper offline-preloaded mode (RS_PROD_IMAGE_ARCHIVE); empty selects GHCR pull-token mode. Never a secret."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.bootstrap_image_archive_object == "" || can(regex("^[A-Za-z0-9._-]+\\.tar$", var.bootstrap_image_archive_object))
+    error_message = "bootstrap_image_archive_object must be empty or a flat object name ending in .tar (no '/' — the pinned wrapper builds the GCS JSON path by concatenation without URL-encoding, so a slash 404s)."
+  }
+}
+
+variable "backup_after_health" {
+  description = "Opt-in one-shot post-health PostgreSQL backup: exports RS_PROD_BACKUP_AFTER_HEALTH=1 to the wrapper, which (only after all six health probes pass) runs db-backup.sh --actual to the dedicated backups bucket. Default false. Never restores; never resets the VM."
+  type        = bool
+  default     = false
+}
+
+variable "bootstrap_image_archive_sha256" {
+  description = "SHA-256 (64 hex) of the OCI image archive object. Required together with bootstrap_image_archive_object when offline-preloaded mode is enabled (both empty = pull-token mode). Exported to the wrapper as RS_PROD_IMAGE_ARCHIVE_SHA256 and verified before ctr import (fail closed on empty/zero/mismatch)."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.bootstrap_image_archive_sha256 == "" || (can(regex("^[0-9a-f]{64}$", var.bootstrap_image_archive_sha256)) && var.bootstrap_image_archive_sha256 != "0000000000000000000000000000000000000000000000000000000000000000")
+    error_message = "bootstrap_image_archive_sha256 must be empty or a real 64-hex SHA-256 (all-zero placeholder refused)."
+  }
+}

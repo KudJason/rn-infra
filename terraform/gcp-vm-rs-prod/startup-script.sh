@@ -14,6 +14,17 @@ MOUNT_POINT="/data"
 apt-get update -y
 apt-get install -y ca-certificates curl gnupg apt-transport-https software-properties-common jq git util-linux
 
+# --- google-cloud-cli (required by deploy-prod.sh `gcloud` calls) ---
+# The debian-cloud image preconfigures packages.cloud.google.com/apt
+# (serial shows cloud-sdk-bookworm InRelease) but does not install the
+# CLI itself. Install idempotently; ADC comes from the VM service
+# account metadata server, no key file is created.
+if ! command -v gcloud >/dev/null 2>&1; then
+  echo "Installing google-cloud-cli ..."
+  apt-get install -y google-cloud-cli || echo "WARN google-cloud-cli install failed; deploy-prod.sh will fail closed on missing gcloud"
+fi
+command -v gcloud >/dev/null 2>&1 && gcloud --version | head -n 1 || echo "WARN gcloud still absent after install attempt"
+
 # --- Persistent data disk: format only when it has no filesystem signature ---
 DATA_DEV="/dev/disk/by-id/${DATA_DISK_ID}"
 mkdir -p "${MOUNT_POINT}"

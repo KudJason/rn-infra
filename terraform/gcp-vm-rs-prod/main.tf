@@ -25,8 +25,55 @@ resource "google_compute_disk" "data" {
 locals {
   # Plain replace (not templatefile) so shell ${...} expansions in the
   # script are left untouched; only the version placeholder is substituted.
-  startup_script = replace(file("${path.module}/startup-script.sh"), "__K3S_VERSION__", var.k3s_version)
+  base_startup_script = replace(file("${path.module}/startup-script.sh"), "__K3S_VERSION__", var.k3s_version)
+
+  # Declarative rollout tail: appended only when bootstrap_enabled.
+  # Substituted values are non-sensitive identifiers (bucket, SHAs,
+  # digest, project). The archive SHA-256 must be pinned by the
+  # uploader; an empty pin aborts on-VM before extraction.
+  bootstrap_tail = replace(
+    replace(
+      replace(
+        replace(
+          replace(
+            replace(
+              replace(
+                replace(
+                  replace(
+                    replace(
+                      replace(
+                        file("${path.module}/bootstrap-tail.sh"),
+                        "__BOOTSTRAP_ENABLED__", var.bootstrap_enabled ? "true" : "false",
+                      ),
+                      "__BOOTSTRAP_BUCKET__", var.bootstrap_bucket_name,
+                    ),
+                    "__BOOTSTRAP_ASSET_SHA__", var.bootstrap_asset_sha,
+                  ),
+                  "__BOOTSTRAP_IMAGE_SHA__", var.bootstrap_image_sha,
+                ),
+                "__BOOTSTRAP_IMAGE_DIGEST__", var.bootstrap_image_digest,
+              ),
+              "__BOOTSTRAP_ARCHIVE_SHA256__", var.bootstrap_archive_sha256,
+            ),
+            "__BOOTSTRAP_PROJECT__", var.project_id,
+          ),
+          "__BOOTSTRAP_IMAGE_ARCHIVE__", var.bootstrap_image_archive_object,
+        ),
+        "__BOOTSTRAP_IMAGE_ARCHIVE_SHA256__", var.bootstrap_image_archive_sha256,
+      ),
+      "__BOOTSTRAP_BACKUP_AFTER_HEALTH__", var.backup_after_health ? "1" : "0",
+    ),
+    "\n", "\n",
+  )
+
+  startup_script = "${local.base_startup_script}\n${local.bootstrap_tail}"
 }
+
+# Rollout metadata changes (startup-script) require a reboot to run.
+# Terraform does not restart the instance on metadata updates, so the
+# operator restarts rn-rs-prod-vm explicitly after apply (documented
+# runbook step). Depends_on keeps bucket+SA grants ready before any
+# future instance replacement. No other VM is ever targeted.
 
 # Single-node k3s: control plane and workload share this one VM.
 # Scale-up paths (documented in README, not built now):
@@ -96,4 +143,19 @@ resource "google_compute_instance" "rs_prod" {
   }
 
   tags = ["rn-rs-prod-web", "rn-rs-prod-iap-ssh", "rn-rs-prod-vm"]
+
+  lifecycle {
+    # Enable-time contract (QA B1/B2): a rollout boot must carry a real
+    # pinned asset + archive hash, and offline-preloaded mode must
+    # carry BOTH the OCI object and its file hash. An empty asset
+    # default or a half-pinned image pair can never reach the VM.
+    precondition {
+      condition     = !var.bootstrap_enabled || (var.bootstrap_asset_sha != "" && var.bootstrap_archive_sha256 != "" && var.bootstrap_archive_sha256 != "0000000000000000000000000000000000000000000000000000000000000000")
+      error_message = "bootstrap_enabled requires a non-empty real bootstrap_archive_sha256 for the QA-pinned asset (see bootstrap.tf bucket runbook)."
+    }
+    precondition {
+      condition     = (var.bootstrap_image_archive_object == "" && var.bootstrap_image_archive_sha256 == "") || (var.bootstrap_image_archive_object != "" && var.bootstrap_image_archive_sha256 != "" && var.bootstrap_image_archive_sha256 != "0000000000000000000000000000000000000000000000000000000000000000")
+      error_message = "Offline-preloaded mode requires bootstrap_image_archive_object AND bootstrap_image_archive_sha256 together (both empty = pull-token mode)."
+    }
+  }
 }
