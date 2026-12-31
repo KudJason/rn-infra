@@ -161,13 +161,13 @@ variable "bootstrap_image_digest" {
 }
 
 variable "bootstrap_image_archive_object" {
-  description = "Object name in the bootstrap bucket for the exact OCI image archive (Jenkins export of the pinned digest). Non-empty selects wrapper offline-preloaded mode (RS_PROD_IMAGE_ARCHIVE); empty selects GHCR pull-token mode. Never a secret."
+  description = "FLAT object name (no '/') in the bootstrap bucket for the exact OCI image archive. Non-empty selects wrapper offline-preloaded mode (RS_PROD_IMAGE_ARCHIVE); empty selects GHCR pull-token mode. Never a secret."
   type        = string
   default     = ""
 
   validation {
-    condition     = var.bootstrap_image_archive_object == "" || can(regex("^[A-Za-z0-9._/-]+\\.tar$", var.bootstrap_image_archive_object))
-    error_message = "bootstrap_image_archive_object must be empty or a plain object path ending in .tar."
+    condition     = var.bootstrap_image_archive_object == "" || can(regex("^[A-Za-z0-9._-]+\\.tar$", var.bootstrap_image_archive_object))
+    error_message = "bootstrap_image_archive_object must be empty or a flat object name ending in .tar (no '/' — the pinned wrapper builds the GCS JSON path by concatenation without URL-encoding, so a slash 404s)."
   }
 }
 

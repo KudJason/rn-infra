@@ -56,7 +56,7 @@ printf '%s' "$STRIPE_WEBHOOK_TEST" | gcloud secrets versions add rs-prod-stripe-
 ```
 
 Image source for the startup path (PR #4 wrapper, two mutually exclusive modes — no long-lived GHCR pull credential exists project-wide today, and none is faked):
-- **Offline-preloaded (default first-rollout)**: Jenkins exports the exact #32 image as an OCI archive to `gs://<bootstrap-bucket>/<bootstrap_image_archive_object>`; the wrapper downloads it (VM SA), `k3s ctr images import --all-platforms`, proves the imported digest equals the pinned digest, then runs `deploy-prod.sh` with `RS_PROD_IMAGE_PRELOADED=1` (`imagePullSecrets: null`, `IfNotPresent`, digest asserted in containerd). Node-local only — a reschedule to an unpreloaded node will `ImagePullBackOff` (documented, not hidden).
+- **Offline-preloaded (default first-rollout)**: Jenkins exports the exact #32 image as an OCI archive to `gs://<bootstrap-bucket>/<bootstrap_image_archive_object>`; the wrapper downloads it (VM SA), `k3s ctr images import --all-platforms`, proves the imported digest equals the pinned digest, then runs `deploy-prod.sh` with `RS_PROD_IMAGE_PRELOADED=1` (`imagePullSecrets: null`, `IfNotPresent`, digest asserted in containerd). Node-local only — a reschedule to an unpreloaded node will `ImagePullBackOff` (documented, not hidden). **Flat object name required (no `/`)**: the pinned wrapper builds the GCS JSON download path by concatenation without URL-encoding, so a slash in the object name 404s (`image-import/download-failed`, observed on the `images/…` object). Use a flat name (`rn-rs-<imagesha>-<digest12>.tar`); the nested copy may remain in the bucket but must never be pinned.
 - **GHCR pull-token**: the wrapper consumes lead-delivered `RS_PROD_PULL_TOKEN_FILE` to build `ghcr-secret`, or keeps an existing dockerconfigjson secret; otherwise fails closed. The Jenkins short-lived token path requires SSH stdin and does not apply here; `ghcr-ghcrio` remains absent (404) and must not be redeclared by this stack.
 The bootstrap tail stores no credential in metadata/state/logs either way.
 
@@ -74,8 +74,8 @@ Pinned inputs (variables, defaults shown for the current rollout):
 - `bootstrap_asset_sha` = ruralneighbour-rs deploy-assets commit **containing PR #4 `deploy/dev/vm-first-rollout.sh`** (default is the provisional PR #4 head; re-pin the QA-approved final asset before enable)
 - `bootstrap_image_sha` / `bootstrap_image_digest` = image code SHA + immutable GHCR digest from `rs-build-and-push` #32 (must be ancestor of asset SHA)
 - `bootstrap_archive_sha256` = SHA-256 of `assets-<asset_sha>.tar.gz` (required when enabled; computed by uploader, pinned at apply; all-zero refused by validation)
-- `bootstrap_image_archive_object` = OCI archive object in the bootstrap bucket (empty = GHCR pull-token mode; non-empty = offline-preloaded)
-- `bootstrap_image_archive_sha256` = reserved archive-file hash pin (wrapper currently proves the imported manifest digest; stays empty until wrapper accepts it)
+- `bootstrap_image_archive_object` = **flat** OCI archive object in the bootstrap bucket (empty = GHCR pull-token mode; non-empty = offline-preloaded; `/` refused by validation)
+- `bootstrap_image_archive_sha256` = SHA-256 of the OCI archive file, exported as `RS_PROD_IMAGE_ARCHIVE_SHA256` and verified by the wrapper before `ctr import` (fail-closed on empty/zero/mismatch)
 - `bootstrap_enabled` = false until both archives + final asset SHA are ready
 
 Build + upload both objects (overlay/Jenkins owners):
@@ -88,8 +88,9 @@ sha256sum /tmp/assets-$SHA.tar.gz   # pin as bootstrap_archive_sha256
 gcloud storage cp /tmp/assets-$SHA.tar.gz gs://rn-rs-prod-bootstrap-rural-neighbor-1/assets-$SHA.tar.gz --project=rural-neighbor-1
 
 # 2) OCI image archive — exact Jenkins #32 digest, exported by Jenkins
-#    (owner: rs-build-and-push / rs-prod-overlay; object name pinned as
-#     bootstrap_image_archive_object, e.g. images/rn-rs-<imagesha>-<digest12>.tar)
+#    (owner: rs-build-and-push / rs-prod-overlay; FLAT object name pinned as
+#     bootstrap_image_archive_object, e.g. rn-rs-<imagesha>-<digest12>.tar —
+#     no '/' prefix: wrapper path concatenation is unencoded)
 #    Verify after ctr import on-VM that the index digest equals the pin.
 ```
 
