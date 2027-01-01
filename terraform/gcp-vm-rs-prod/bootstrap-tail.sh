@@ -29,6 +29,8 @@ BOOTSTRAP_PROJECT="__BOOTSTRAP_PROJECT__"
 BOOTSTRAP_IMAGE_ARCHIVE="__BOOTSTRAP_IMAGE_ARCHIVE__"
 BOOTSTRAP_IMAGE_ARCHIVE_SHA256="__BOOTSTRAP_IMAGE_ARCHIVE_SHA256__"
 BOOTSTRAP_BACKUP_AFTER_HEALTH="__BOOTSTRAP_BACKUP_AFTER_HEALTH__"
+BOOTSTRAP_ORIGIN_TLS_OBJECT="__BOOTSTRAP_ORIGIN_TLS_OBJECT__"
+BOOTSTRAP_ORIGIN_TLS_SHA256="__BOOTSTRAP_ORIGIN_TLS_SHA256__"
 WRAPPER_DIR="/opt/ruralneighbour-rs-bootstrap"
 WRAPPER_BIN="${WRAPPER_DIR}/deploy/dev/vm-first-rollout.sh"
 
@@ -98,6 +100,30 @@ else
               export RS_PROD_IMAGE_ARCHIVE="${BOOTSTRAP_IMAGE_ARCHIVE}"
               export RS_PROD_IMAGE_ARCHIVE_SHA256="${BOOTSTRAP_IMAGE_ARCHIVE_SHA256}"
               export RS_PROD_BACKUP_AFTER_HEALTH="${BOOTSTRAP_BACKUP_AFTER_HEALTH}"
+              # Origin TLS pair (optional): download the pinned tarball
+              # from the private bootstrap bucket, verify SHA-256,
+              # extract tls.crt/tls.key to a root-only dir, and hand
+              # the dir to the wrapper (which installs the k8s TLS
+              # Secret). Empty object = legacy mode (wrapper skips).
+              # Key material never leaves the VM; never logged.
+              if [ -n "${BOOTSTRAP_ORIGIN_TLS_OBJECT}" ]; then
+                TLS_DIR_TMP="$(mktemp -d /tmp/rn-rs-prod-origin-tls.XXXXXX)"
+                TLS_TARBALL="${TLS_DIR_TMP}/origin-tls.tar.gz"
+                if gcloud storage cp "gs://${BOOTSTRAP_BUCKET}/${BOOTSTRAP_ORIGIN_TLS_OBJECT}" "${TLS_TARBALL}" 2>/dev/null \
+                  && [ "$(sha256sum "${TLS_TARBALL}" | awk '{print $1}')" = "${BOOTSTRAP_ORIGIN_TLS_SHA256}" ]; then
+                  mkdir -p /etc/rn-rs/origin-tls
+                  rm -f /etc/rn-rs/origin-tls/tls.crt /etc/rn-rs/origin-tls/tls.key
+                  tar -xzf "${TLS_TARBALL}" -C /etc/rn-rs/origin-tls tls.crt tls.key 2>/dev/null \
+                    && chmod 0600 /etc/rn-rs/origin-tls/tls.key \
+                    && chmod 0644 /etc/rn-rs/origin-tls/tls.crt \
+                    && export RS_PROD_ORIGIN_TLS_DIR="/etc/rn-rs/origin-tls" \
+                    && boot_log "origin-tls" "fetched-verified"
+                  [ -n "${RS_PROD_ORIGIN_TLS_DIR:-}" ] || boot_log "failed" "origin-tls-fetch-or-verify-failed"
+                else
+                  boot_log "failed" "origin-tls-download-or-sha-failed"
+                fi
+                rm -rf "${TLS_DIR_TMP}"
+              fi
               export RS_PROD_LOCAL_ARCHIVE="${ARCHIVE}"
               boot_log "delegate" "running-vm-first-rollout"
               bash "${WRAPPER_BIN}" >>/var/log/rn-rs-prod-bootstrap.log 2>&1 \
